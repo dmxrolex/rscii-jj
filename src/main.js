@@ -2,6 +2,7 @@ import './ui/app.css';
 import { ICONS } from './ui/icons.js';
 import { CHARSETS, PALETTE, BACKGROUNDS, DEFAULTS, PRESETS, applyPreset, clean } from './engine/settings.js';
 import { Renderer, loadFonts } from './engine/render.js';
+import { SYMBOL_SETS, librarySymbols, weighted, parseLibraryJson, parseSvgSymbols, libraryJson } from './engine/symbols.js';
 import { openSource } from './io/decode.js';
 import { FORMATS, GROUPS, ALPHA, SOUND, available, exportAs, stickerWindow } from './io/encode.js';
 import * as T from './tg.js';
@@ -101,7 +102,7 @@ const S = {
   job: null, result: null, playing: false, scrubbing: false, avail: new Set(), frame: null, r: null, rkey: '', thumbs: {},
 };
 const TABS = ['style', 'mode', 'chars', 'color', 'tune'];
-const MODE_UI = { shape: ['brain', 'Smart'], ramp: ['contrast', 'Tone'], edges: ['pencil-line', 'Outline'], braille: ['circle-dot', 'Braille'], blocks: ['grid-3x3', 'Blocks'] };
+const MODE_UI = { shape: ['brain', 'Smart'], ramp: ['contrast', 'Tone'], edges: ['pencil-line', 'Outline'], braille: ['circle-dot', 'Braille'], blocks: ['grid-3x3', 'Blocks'], symbols: ['spline', 'Lines'] };
 const CMODE_UI = { solid: ['droplet', 'One'], shaded: ['sun', 'Shade'], original: ['image', 'Real'], gradient: ['blend', 'Duo'], rainbow: ['rainbow', 'Rainbow'] };
 const GROUP_IC = { video: 'film', tg: 'tg', image: 'image', vector: 'braces', code: 'code', audio: 'music' };
 
@@ -251,7 +252,7 @@ function previewWidth() {
 function renderer(frame) {
   const ow = previewWidth(), key = JSON.stringify(S.settings) + ow;
   if (!S.r || S.rkey !== key) {
-    S.r = new Renderer({ ...S.settings, out_width: ow }, S.src.info.width, S.src.info.height);
+    S.r = new Renderer({ ...S.settings, out_width: ow, src_palette: S.src.info.palette }, S.src.info.width, S.src.info.height);
     S.r.calibrate(frame); S.rkey = key;
   }
   return S.r;
@@ -380,16 +381,25 @@ function renderPanel(animate = false, dir = '') {
     h = `<div class="tiles">${Object.keys(MODE_UI).map(k => `
       <button class="tile press ${s.mode === k ? 'on' : ''}" data-act="mode" data-v="${k}">${ic(MODE_UI[k][0])}${MODE_UI[k][1]}</button>`).join('')}</div>`;
   } else if (S.tab === 'chars') {
-    const dots = s.mode === 'braille' || s.mode === 'blocks';
+    const dots = s.mode === 'braille' || s.mode === 'blocks', sym = s.mode === 'symbols';
     const known = Object.values(CHARSETS).some(c => c[1] === s.charset);
-    h = (dots ? `<div class="note">${ic('circle-dot')}<span>${MODE_UI[s.mode][1]} draws its own dots. Pick letters to switch.</span></div>` : '') +
+    const sets = Object.entries(SYMBOL_SETS).map(([k, [label, list]]) => [k, label, list]);
+    if (s.custom_symbols) sets.push(['custom', 'Yours', s.custom_symbols]);
+    h = `<div class="sec"><div class="sec-h">${ic('spline')}Line symbols</div><div class="symsets">
+        ${sets.map(([k, label, list]) => `<button class="symset press ${sym && s.sym_set === k ? 'on' : ''}" data-act="symset" data-v="${k}">${symPreview(list)}<span>${esc(label)}</span></button>`).join('')}
+        <button class="symset add press" data-act="symimport">${ic('upload')}<span>JSON · SVG</span></button>
+      </div></div>` +
+      (sym ? slider('pen-line', 'sym_stroke', 0.03, 0.3, 0.01, s.sym_stroke) + slider('maximize', 'sym_size', 0.4, 1.2, 0.05, s.sym_size) +
+        `<button class="btn ghost wide press" data-act="symexport">${ic('download')}<span>library.json</span></button>` : '') +
+      `<div class="sec"><div class="sec-h">${ic('type')}Letters</div>` +
+      (dots ? `<div class="note">${ic('circle-dot')}<span>${MODE_UI[s.mode][1]} draws its own dots. Pick letters to switch.</span></div>` : '') +
       `<div class="chips">${Object.entries(CHARSETS).map(([k, [label, chars]]) => {
         const smp = chars.replace(/\s/g, '');
         const show = smp.length > 12 ? smp.slice(0, 11) + '…' : smp;
-        return `<button class="chip press ${!dots && s.charset === chars ? 'on' : ''}" data-act="chars" data-v="${k}" title="${esc(label)}">${esc(show)}</button>`;
+        return `<button class="chip press ${!dots && !sym && s.charset === chars ? 'on' : ''}" data-act="chars" data-v="${k}" title="${esc(label)}">${esc(show)}</button>`;
       }).join('')}</div>
       <div class="field"><input id="custom" maxlength="96" placeholder="Your letters" value="${!known ? esc(s.charset.trim()) : ''}" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button class="icon-btn press" data-act="custom" aria-label="Apply">${ic('check')}</button></div>`;
+      <button class="icon-btn press" data-act="custom" aria-label="Apply">${ic('check')}</button></div></div>`;
   } else if (S.tab === 'color') {
     const keys = Object.keys(CMODE_UI), i = keys.indexOf(s.color_mode);
     h = `<div class="sec"><div class="seg" style="grid-template-columns:repeat(${keys.length},1fr)">
@@ -422,6 +432,14 @@ function renderPanel(animate = false, dir = '') {
   $$('input[type=range]', p).forEach(paintRange);
   if (S.tab === 'style') loadThumbs();
 }
+function symPreview(list) {
+  const pick = list.length <= 5 ? list : [0, 0.25, 0.5, 0.75, 1].map(f => list[Math.round(f * (list.length - 1))]);
+  const body = pick.map((sym, i) => sym.paths.map(p => {
+    const v = p.closed ? [...p.vertices, p.vertices[0]] : p.vertices;
+    return `<polyline points="${v.map(([x, y]) => `${(i * 2.4 + 1.2 + x * 0.9).toFixed(2)},${(1.2 + y * 0.9).toFixed(2)}`).join(' ')}"/>`;
+  }).join('')).join('');
+  return `<svg viewBox="0 0 ${pick.length * 2.4} 2.4" fill="none" stroke="currentColor" stroke-width="0.17" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+}
 function swatches(key, sel) {
   return `<div class="swatches">${PALETTE.map(([name, hex]) =>
     `<button class="sw press ${sel && sel.toLowerCase() === hex ? 'on' : ''}" style="background:${hex}" data-act="${key}" data-v="${hex}" aria-label="${esc(name)}"></button>`).join('')}
@@ -434,6 +452,7 @@ function picker(key, custom) {
 const SLIDE_UI = {
   cols: v => v + ' cols', glow: v => Math.round(v * 100) + '%', contrast: v => (+v).toFixed(2), brightness: v => (v > 0 ? '+' : '') + (+v).toFixed(2),
   edge_sensitivity: v => Math.round(v * 100) + '%', fps: v => v + ' fps', max_seconds: v => v + ' s', stable: v => Math.round(v * 100) + '%',
+  sym_stroke: v => Math.round(v * 100) + '%', sym_size: v => Math.round(v * 100) + '%',
 };
 function slider(icon, key, min, max, step, val) {
   return `<div class="slider">${ic(icon)}<input type="range" min="${min}" max="${max}" step="${step}" value="${val}" data-slide="${key}" aria-label="${key}">
@@ -452,7 +471,7 @@ async function loadThumbs() {
     if (!S.thumbs[k]) {
       await sleep(0);
       if (run !== thumbRun || S.tab !== 'style' || S.frame?.bmp !== bmp) return;
-      const st = clean({ ...applyPreset(k, S.settings), cols: 44, out_width: 300 });
+      const st = { ...clean({ ...applyPreset(k, S.settings), cols: 44, out_width: 300 }), src_palette: S.src.info.palette };
       const r = new Renderer(st, S.src.info.width, S.src.info.height);
       r.calibrate(bmp);
       const out = r.render(bmp, 0);
@@ -472,7 +491,10 @@ $('#panel').addEventListener('click', e => {
   haptic.tap();
   if (a === 'preset') { S.preset = v; set(applyPreset(v, s)); }
   else if (a === 'mode') set({ mode: v });
-  else if (a === 'chars') set({ charset: CHARSETS[v][1], mode: ['braille', 'blocks'].includes(s.mode) ? 'ramp' : s.mode });
+  else if (a === 'chars') set({ charset: CHARSETS[v][1], mode: ['braille', 'blocks', 'symbols'].includes(s.mode) ? 'ramp' : s.mode });
+  else if (a === 'symset') set({ sym_set: v, mode: 'symbols' });
+  else if (a === 'symimport') $('#libfile').click();
+  else if (a === 'symexport') exportLibrary();
   else if (a === 'custom') applyCustom();
   else if (a === 'cmode') set({ color_mode: v });
   else if (a === 'fg') set({ fg: v, color_mode: ['original', 'rainbow'].includes(s.color_mode) ? 'solid' : s.color_mode });
@@ -486,7 +508,7 @@ function applyCustom() {
   const uniq = [...new Set([...$('#custom').value.replace(/\s/g, '')])].join('');
   if (!uniq) return toast('Type some letters', 'type');
   $('#custom').blur();
-  set({ charset: ' ' + uniq, mode: ['braille', 'blocks'].includes(S.settings.mode) ? 'ramp' : S.settings.mode });
+  set({ charset: ' ' + uniq, mode: ['braille', 'blocks', 'symbols'].includes(S.settings.mode) ? 'ramp' : S.settings.mode });
 }
 $('#panel').addEventListener('input', e => {
   const r = e.target;
@@ -796,30 +818,34 @@ function download() {
 /* ---- send to chat: chunked upload with live progress, then the bot posts it */
 const CHUNK = 384 * 1024;
 const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
+/** Chunked upload + bot delivery. step(fraction, phase, sub) reports progress. */
+async function uploadAndDeliver(blob, name, fmt, signal, step = () => {}) {
+  if (blob.size > 49 * 1024 * 1024) throw new Error('Over 50 MB');
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 36).toString(36)).join('');
+  const n = Math.max(1, Math.ceil(blob.size / CHUNK));
+  for (let i = 0; i < n; i++) {
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    step(0.92 * i / n, 'Uploading', `${sizeStr(Math.min(blob.size, (i + 1) * CHUNK))} / ${sizeStr(blob.size)}`);
+    const data = await b64(blob.slice(i * CHUNK, (i + 1) * CHUNK));
+    for (let a = 0; ; a++) {
+      try { await T.call('putChunk', { id, i, n, data }); break; }
+      catch (e) { if (a >= 3 || e?.type === 'ENDPOINT_ERROR') throw e; await sleep(700 * (a + 1)); }
+    }
+  }
+  step(0.96, 'Sending to chat', 'Telegram is delivering it');
+  for (let a = 0; ; a++) {
+    try { await T.call('deliver', { id, n, name, fmt, mime: blob.type }); break; }
+    catch (e) { if (a >= 6 || !/Still sending/i.test(e?.message || '')) throw e; await sleep(1500); }
+  }
+}
 async function sendResult(inFlow = false) {
   const j = S.result;
   const own = !S.job;
   if (own) { S.job = new AbortController(); S.jobFmt = j.fmt; T.guard(true); }
   const ctl = S.job;
   try {
-    if (j.blob.size > 49 * 1024 * 1024) throw new Error('Over 50 MB');
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 36).toString(36)).join('');
-    const n = Math.max(1, Math.ceil(j.blob.size / CHUNK));
     const base = inFlow ? 0.82 : 0;
-    for (let i = 0; i < n; i++) {
-      if (ctl.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-      sheetProgress(base + (1 - base) * 0.92 * (i / n), 'Uploading', `${sizeStr(Math.min(j.blob.size, (i + 1) * CHUNK))} / ${sizeStr(j.blob.size)}`);
-      const data = await b64(j.blob.slice(i * CHUNK, (i + 1) * CHUNK));
-      for (let a = 0; ; a++) {
-        try { await T.call('putChunk', { id, i, n, data }); break; }
-        catch (e) { if (a >= 3 || e?.type === 'ENDPOINT_ERROR') throw e; await sleep(700 * (a + 1)); }
-      }
-    }
-    sheetProgress(base + (1 - base) * 0.96, 'Sending to chat', 'Telegram is delivering it');
-    for (let a = 0; ; a++) {
-      try { await T.call('deliver', { id, n, name: j.name, fmt: j.fmt, mime: j.blob.type }); break; }
-      catch (e) { if (a >= 6 || !/Still sending/i.test(e?.message || '')) throw e; await sleep(1500); }
-    }
+    await uploadAndDeliver(j.blob, j.name, j.fmt, ctl.signal, (f, ph, sub) => sheetProgress(base + (1 - base) * f, ph, sub));
     sheetProgress(1, 'Sent');
     j.sent = true; haptic.ok(); toast('Sent to chat', 'tg');
     sheetResult();
@@ -827,6 +853,25 @@ async function sendResult(inFlow = false) {
     if (e?.name === 'AbortError') { toast('Stopped', 'x'); sheetResult(); }
     else { logError(e, 'send:' + j.fmt); haptic.err(); sheetError(e, () => sendResult()); }
   } finally { if (own) { S.job = null; T.guard(false); } }
+}
+
+/* ---- line-symbol libraries: import (Grider library.json / SVG), export */
+$('#libfile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const text = await f.text();
+    const svg = /svg/i.test(f.type) || /\.svg$/i.test(f.name) || /^\s*(<\?xml|<svg)/i.test(text);
+    const syms = svg ? parseSvgSymbols(text) : parseLibraryJson(text);
+    set({ custom_symbols: syms, sym_set: 'custom', mode: 'symbols' });
+    haptic.ok(); toast(`${syms.length} symbols`, 'spline');
+  } catch (err) { fail(err, 'symbols'); }
+};
+async function exportLibrary() {
+  const s = S.settings, syms = weighted(librarySymbols(s), s.sym_stroke, s.sym_size);
+  const blob = new Blob([libraryJson(syms, s.sym_stroke)], { type: 'application/json' });
+  if (!inTG) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'library.json'; a.click(); return; }
+  try { loader('Sending…', 0); await uploadAndDeliver(blob, 'library.json', 'json', null, f => loader('Sending…', f)); loader(false); haptic.ok(); toast('Sent to chat', 'tg'); }
+  catch (e) { loader(false); fail(e, 'symexport'); }
 }
 
 /* ============================================================ wiring */

@@ -6,6 +6,7 @@
 // braille 2x4 dots per cell, ordered dithering (stable in motion)
 // blocks  2x2 quadrant blocks
 import { hexRgb } from './settings.js';
+import { librarySymbols, weighted, drawSymbol } from './symbols.js';
 
 export const FONT = 'AsciiMono';
 export const EDGE_CHARS = '|/_\\';
@@ -117,6 +118,32 @@ export function blockSet(size, bold) {
   });
 }
 
+/** Line-symbol set: stroked vector symbols in square cells, sorted light → heavy. */
+export function symbolSet(syms, cell, stroke, size) {
+  const key = `y|${cell}|${stroke}|${size}|` + JSON.stringify(syms);
+  return memo(key, () => {
+    const list = weighted(syms, stroke, size);
+    const cw = cell, ch = cell, S = 3, big = canvas(cw * S, ch * S), b = big.getContext('2d');
+    const small = canvas(cw, ch), sx = small.getContext('2d', { willReadFrequently: true });
+    const masks = new Uint8Array((list.length + 1) * cw * ch);           // index 0 = empty
+    list.forEach((sym, i) => {
+      b.clearRect(0, 0, cw * S, ch * S); b.strokeStyle = '#fff';
+      drawSymbol(b, sym, cw * S / 2, ch * S / 2, cw * S / 2 * size, Math.max(1, cw * S * stroke));
+      sx.clearRect(0, 0, cw, ch); sx.imageSmoothingEnabled = true; sx.imageSmoothingQuality = 'high'; sx.drawImage(big, 0, 0, cw, ch);
+      const d = sx.getImageData(0, 0, cw, ch).data;
+      for (let k = 0; k < cw * ch; k++) masks[(i + 1) * cw * ch + k] = d[k * 4 + 3];
+    });
+    const weights = Float32Array.from([0, ...list.map(x => x.weight)]);
+    const lut = new Uint16Array(1024);
+    for (let i = 0; i < 1024; i++) {
+      const v = i / 1023; let best = 1, bd = Infinity;
+      for (let j = 1; j < weights.length; j++) { const d = Math.abs(v - weights[j]); if (d < bd) { bd = d; best = j; } }
+      lut[i] = best;
+    }
+    return { chars: [' ', ...list.map(x => x.name)], syms: list, masks, n: list.length + 1, cw, ch, weights, lut };
+  });
+}
+
 /* ------------------------------------------------------------------ sampling */
 // Draw a source into a (w, h) grid with good area averaging: draw at 2x, then box 2x2.
 const scratch = new Map();
@@ -154,7 +181,10 @@ export class Renderer {
     this.s = s;
     this.cols = Math.max(8, s.cols | 0);
     this.fontSize = Math.max(6, Math.min(28, Math.round(s.out_width / (this.cols * 0.602))));
-    if (s.mode === 'braille') this.gs = brailleSet(this.fontSize, s.bold);
+    if (s.mode === 'symbols') {
+      const cell = Math.max(5, Math.min(40, Math.round(s.out_width / this.cols)));
+      this.gs = symbolSet(librarySymbols(s), cell, s.sym_stroke ?? 0.1, s.sym_size ?? 0.85);
+    } else if (s.mode === 'braille') this.gs = brailleSet(this.fontSize, s.bold);
     else if (s.mode === 'blocks') this.gs = blockSet(this.fontSize, s.bold);
     else this.gs = glyphSet(s.charset || ' #', this.fontSize, s.bold);
     if (s.mode === 'edges') this.egs = glyphSet(EDGE_CHARS, this.fontSize, s.bold);
@@ -166,6 +196,8 @@ export class Renderer {
     this.transparent = s.bg === 'transparent';
     this.bg = this.transparent ? [0, 0, 0] : hexRgb(s.bg);
     this.space = Math.max(0, this.gs.chars.indexOf(' '));
+    // exact part colours (Lottie / TGS sources): snap sampled colours to the file's own fills
+    this.pal = s.color_mode === 'original' && Array.isArray(s.src_palette) && s.src_palette.length ? s.src_palette : null;
     if (s.mode === 'edges') this.edgeIdx = [...EDGE_CHARS].map(c => this.egs.chars.indexOf(c));
     this.out = canvas(this.width, this.height);
     this.octx = this.out.getContext('2d');
@@ -285,6 +317,15 @@ export class Renderer {
           }
           idx[r * C + c] = best;
         }
+      } else if (s.mode === 'symbols') {
+        const W = gs.weights, lut = gs.lut, keep = 0.1 * this.stable;
+        for (let i = 0; i < n; i++) {
+          const v = cl[i] * (hasA ? Math.min(1, cell.a[i] * 1.15) : 1);
+          let best = lut[(Math.max(0, Math.min(1, v)) * 1023 + 0.5) | 0];
+          const pg = this.hasPrev ? this.pIdx[i] : -1;
+          if (pg > 0 && pg !== best && Math.abs(v - W[pg]) - Math.abs(v - W[best]) < keep) best = pg;
+          idx[i] = best;
+        }
       } else {
         const N = gs.n;
         const keep = 0.5 + 0.45 * this.stable;
@@ -330,6 +371,13 @@ export class Renderer {
       switch (s.color_mode) {
         case 'original': {
           r = cell.r[i]; g = cell.g[i]; b = cell.b[i];
+          if (this.pal) {
+            let bd = Infinity, best = this.pal[0];
+            for (const p of this.pal) { const dr = p[0] - r, dg = p[1] - g, db = p[2] - b, d = dr * dr * 2 + dg * dg * 4 + db * db * 3; if (d < bd) { bd = d; best = p; } }
+            [r, g, b] = best;
+            if (s.invert) { r = 1 - r; g = 1 - g; b = 1 - b; }
+            break;
+          }
           const v = Math.max(r, g, b), k = (0.45 + 0.55 * Math.sqrt(v)) / Math.max(v, 1e-3);
           r *= k; g *= k; b *= k;
           if (s.invert) { r = 1 - r; g = 1 - g; b = 1 - b; }

@@ -435,3 +435,13 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
 :root.light .fmt { color: #3a3a3c; }
 @keyframes fmtIn { to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .fmt { animation: none; opacity: 1; transform: none; } }
+
+/* line-symbol sets */
+.symsets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.symset { display: grid; gap: 6px; justify-items: center; padding: 12px 6px 9px; border-radius: 18px; background: var(--surface); color: var(--text);
+  font-size: 12px; font-weight: 600; border: 1.5px solid transparent; }
+.symset svg { width: 100%; height: 26px; color: var(--accent); }
+.symset.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.symset.add { color: var(--muted); border: 1.5px dashed var(--surface-3); background: none; }
+.symset.add i[data-i] { width: 24px; height: 26px; }
+.symset span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }

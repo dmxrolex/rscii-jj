@@ -1,5 +1,6 @@
 // Presets, charsets, palettes, defaults. Characters are auto-sorted by ink
 // coverage, so any user-typed set shades correctly.
+import { cleanSymbols, SYMBOL_SETS } from './symbols.js';
 
 export const CHARSETS = {
   classic:  ['Classic', ' .:-=+*#%@'],
@@ -15,7 +16,7 @@ export const CHARSETS = {
   box:      ['Box', ' ─│┐└┴┬├┤┼╗╝║╣═╬▒▓'],
 };
 
-export const MODES = ['shape', 'ramp', 'edges', 'braille', 'blocks'];
+export const MODES = ['shape', 'ramp', 'edges', 'braille', 'blocks', 'symbols'];
 export const COLOR_MODES = ['solid', 'shaded', 'original', 'gradient', 'rainbow'];
 
 export const PALETTE = [
@@ -33,6 +34,7 @@ export const DEFAULTS = {
   fg: '#00ff41', fg2: '#00e5ff', bg: '#000000', invert: false, glow: 0.6, scanlines: false,
   contrast: 1.0, brightness: 0.0, edge_sensitivity: 0.5, remove_bg: true, fps: 24, max_seconds: 12,
   dither: true, bold: false, out_width: 960, stable: 0.35,
+  sym_set: 'lines', sym_stroke: 0.1, sym_size: 0.85, custom_symbols: null,
 };
 
 const P = (label, s) => [label, s];
@@ -48,6 +50,8 @@ export const PRESETS = {
   blocks:  P('Pixels', { mode: 'blocks', color_mode: 'original', bg: '#000000', glow: 0.2 }),
   paper:   P('Newspaper', { mode: 'shape', charset: CHARSETS.all[1], color_mode: 'solid', fg: '#111111', bg: '#f4ecd8', glow: 0, invert: true }),
   rainbow: P('Rainbow', { mode: 'ramp', charset: CHARSETS.classic[1], color_mode: 'rainbow', bg: '#000000', glow: 0.6 }),
+  lines:   P('Linework', { mode: 'symbols', sym_set: 'lines', color_mode: 'original', bg: '#000000', glow: 0.35 }),
+  inked:   P('Line letters', { mode: 'symbols', sym_set: 'letters', color_mode: 'solid', fg: '#e8e8e8', bg: '#17212b', glow: 0.2 }),
   rain:    P('Digital rain', { mode: 'ramp', charset: CHARSETS.greek[1], color_mode: 'shaded', fg: '#00ff41', bg: '#000000', glow: 0.9 }),
 };
 
@@ -72,6 +76,11 @@ export function clean(s) {
   if (!COLOR_MODES.includes(o.color_mode)) o.color_mode = 'solid';
   for (const k of ['fg', 'fg2', 'bg']) if (!(k === 'bg' && o[k] === 'transparent') && !/^#[0-9a-f]{6}$/i.test(o[k])) o[k] = DEFAULTS[k];
   o.charset = String(o.charset || ' #').slice(0, 128);
+  o.sym_stroke = c(o.sym_stroke, 0.03, 0.3, 0.1);
+  o.sym_size = c(o.sym_size, 0.4, 1.2, 0.85);
+  o.custom_symbols = o.custom_symbols ? cleanSymbols(o.custom_symbols) : null;
+  if (!o.custom_symbols?.length) o.custom_symbols = null;
+  if (!(o.sym_set in SYMBOL_SETS) && !(o.sym_set === 'custom' && o.custom_symbols)) o.sym_set = 'lines';
   return o;
 }
 

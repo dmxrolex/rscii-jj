@@ -115,7 +115,7 @@ async function* pump(source, r, p, raster = true, signal) {
 }
 
 async function makeRenderer(source, s, override = {}, at = null) {
-  const r = new Renderer({ ...s, ...override }, source.info.width, source.info.height);
+  const r = new Renderer({ ...s, ...override, src_palette: source.info.palette }, source.info.width, source.info.height);
   const info = source.info;
   r.calibrate(await source.frameAt(at ?? (info.duration ? Math.min(info.duration * 0.3, 2) : 0)));
   return r;
@@ -425,13 +425,14 @@ async function still(source, s, fmt, time) {
 /* ------------------------------------------------------------------ text-based */
 async function collect(source, s, override, pOpts, onProgress, signal, withColors = true) {
   const r = await makeRenderer(source, s, override, pOpts?.start || null), p = plan(source, s, pOpts);
-  const chars = [], colors = [];
+  const chars = [], colors = [], syms = [], symMode = r.s.mode === 'symbols';
   for await (const [, i] of pump(source, r, p, false, signal)) {
+    if (symMode) syms.push(Int16Array.from(r.idx));
     chars.push(r.text());
     if (withColors) colors.push(Float32Array.from(r.col));
     onProgress?.((i + 1) / p.n);
   }
-  return { r, p, chars, colors };
+  return { r, p, chars, colors, syms };
 }
 
 const usesColor = s => s.color_mode !== 'solid';
@@ -441,17 +442,18 @@ const usesColor = s => s.color_mode !== 'solid';
    Each try is measured; the next guess is scaled from the closest measurement, so a fit is
    found in a few builds instead of walking a long ladder. */
 async function tgs(source, s, onProgress, signal, time = 0) {
-  const { buildLottie, loadVectorFont, tgsBytes, TGS_MAX } = await import('./vector.js');
-  const font = await loadVectorFont(s.bold);
+  const { buildLottie, buildSymbolLottie, loadVectorFont, tgsBytes, TGS_MAX } = await import('./vector.js');
+  const symMode = s.mode === 'symbols';
+  const font = symMode ? null : await loadVectorFont(s.bold);
   const win = stickerWindow(source.info, time);
   const still = !source.info.duration;
   const color = usesColor(s);
   const maxCols = Math.max(16, Math.min(s.cols, 72));
-  const fpsMax = still ? 10 : Math.min(30, Math.max(10, s.fps));
+  const fpsMax = still ? 10 : Math.min(60, Math.max(10, s.fps));
   const cands = [];
-  for (const cols of [72, 64, 56, 50, 44, 40, 36, 32, 28, 24, 20, 16]) for (const fps of [30, 24, 20, 15, 12, 10]) for (const stable of [0.55, 0.85]) {
+  for (const cols of [72, 64, 56, 50, 44, 40, 36, 32, 28, 24, 20, 16]) for (const fps of [60, 40, 30, 24, 20, 15, 12, 10]) for (const stable of [0.55, 0.85]) {
     if (cols > maxCols || fps > fpsMax) continue;
-    cands.push({ cols, fps, stable, score: Math.log(cols) * 2.2 + Math.log(fps) * 0.9 - stable * 0.25 });
+    cands.push({ cols, fps, stable, score: Math.log(cols) * 2.2 + Math.log(fps) * 1.0 - stable * 0.25 });
   }
   cands.sort((a, b) => b.score - a.score);
   const LIMIT = TGS_MAX - 1024, seen = [];
@@ -470,10 +472,12 @@ async function tgs(source, s, onProgress, signal, time = 0) {
     if (seen.length && estimate(c) > LIMIT * 1.08) continue;
     if (builds >= 9) break;
     builds++;
-    const { chars, colors, r, p } = await collect(source, s, { cols: c.cols, stable: c.stable }, { fps: c.fps, seconds: win.sec, start: win.start }, null, signal, color);
+    const { chars, colors, syms, r, p } = await collect(source, s, { cols: c.cols, stable: c.stable }, { fps: c.fps, seconds: win.sec, start: win.start }, null, signal, color);
     let anim = null, bytes = null;
     for (const maxColors of color ? [14, 10, 7] : [1]) {
-      anim = buildLottie(font, { chars, colors: color ? colors : null, solid: hexRgb(s.fg), fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors });
+      anim = symMode
+        ? buildSymbolLottie({ syms, colors: color ? colors : null, solid: hexRgb(s.fg), symbols: [null, ...r.gs.syms], cols: r.cols, rows: r.rows, fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors, stroke: s.sym_stroke, size: s.sym_size })
+        : buildLottie(font, { chars, colors: color ? colors : null, solid: hexRgb(s.fg), fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors });
       bytes = tgsBytes(anim);
       if (bytes.length <= LIMIT) break;
     }
@@ -490,12 +494,14 @@ async function tgs(source, s, onProgress, signal, time = 0) {
 }
 
 async function lottie(fmt, source, s, onProgress, signal) {
-  const { buildLottie, loadVectorFont, lottieBytes, dotLottieBytes } = await import('./vector.js');
-  const font = await loadVectorFont(s.bold);
+  const { buildLottie, buildSymbolLottie, loadVectorFont, lottieBytes, dotLottieBytes } = await import('./vector.js');
+  const symMode = s.mode === 'symbols';
+  const font = symMode ? null : await loadVectorFont(s.bold);
   const cols = Math.min(s.cols, 120);
-  const { chars, colors, r, p } = await collect(source, s, { cols }, { fps: Math.min(s.fps, 30) }, v => onProgress(v * 0.8), signal, usesColor(s));
+  const { chars, colors, syms, r, p } = await collect(source, s, { cols }, { fps: Math.min(s.fps, symMode ? 60 : 30) }, v => onProgress(v * 0.8), signal, usesColor(s));
   const k = 512 / Math.max(r.width, r.height);
-  const anim = buildLottie(font, { chars, colors: usesColor(s) ? colors : null, solid: hexRgb(s.fg), fps: p.fps,
+  const anim = symMode ? buildSymbolLottie({ syms, colors: usesColor(s) ? colors : null, solid: hexRgb(s.fg), symbols: [null, ...r.gs.syms], cols: r.cols, rows: r.rows, fps: p.fps,
+    width: Math.round(r.width * k), height: Math.round(r.height * k), bg: r.transparent ? null : hexRgb(s.bg), outFps: 60, maxColors: 24, stroke: s.sym_stroke, size: s.sym_size }) : buildLottie(font, { chars, colors: usesColor(s) ? colors : null, solid: hexRgb(s.fg), fps: p.fps,
     width: Math.round(r.width * k), height: Math.round(r.height * k), bg: r.transparent ? null : hexRgb(s.bg), outFps: Math.min(60, p.fps * 2), maxColors: 24 });
   return fmt === 'lottie' ? lottieBytes(anim) : dotLottieBytes(anim);
 }

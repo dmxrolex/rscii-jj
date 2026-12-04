@@ -50,6 +50,32 @@ export async function openSource(file) {
 }
 
 /* -------------------------------------------------------------- lottie */
+/** Every solid fill / stroke colour in the file, so cells can take a part's exact colour.
+    null when the file paints with gradients or images (no fixed set of colours). */
+export function lottiePalette(data) {
+  const seen = new Map(); let ok = true;
+  const add = c => {
+    if (!Array.isArray(c) || c.length < 3 || !c.slice(0, 3).every(Number.isFinite)) return;
+    const k = c.slice(0, 3).map(v => Math.max(0, Math.min(1, v > 1 ? v / 255 : v)));
+    seen.set(k.map(v => Math.round(v * 255)).join(','), k);
+  };
+  const colorProp = p => {
+    if (!p) return;
+    if (p.a && Array.isArray(p.k)) p.k.forEach(kf => { add(kf.s); add(kf.e); });
+    else add(p.k);
+  };
+  const walk = o => {
+    if (!o || typeof o !== 'object' || !ok) return;
+    if (Array.isArray(o)) { o.forEach(walk); return; }
+    if (o.ty === 'gf' || o.ty === 'gs' || o.ty === 2) { ok = false; return; }
+    if ((o.ty === 'fl' || o.ty === 'st') && o.c) colorProp(o.c);
+    if (o.ty === 1 && typeof o.sc === 'string' && /^#[0-9a-f]{6}$/i.test(o.sc)) { const n = parseInt(o.sc.slice(1), 16); add([n >> 16 & 255, n >> 8 & 255, n & 255].map(v => v / 255)); }
+    for (const k in o) if (k !== 'c' && o[k] && typeof o[k] === 'object') walk(o[k]);
+  };
+  walk(data.layers); walk(data.assets);
+  return ok && seen.size >= 1 && seen.size <= 48 ? [...seen.values()] : null;
+}
+
 async function lottieSource(text) {
   let data;
   try { data = JSON.parse(text); } catch { throw new Error("This JSON isn't a Lottie animation"); }
@@ -72,7 +98,7 @@ async function lottieSource(text) {
   let cur = -1;
   const draw = f => { f = Math.max(0, Math.min(total - 1, f)); if (f !== cur) { anim.goToAndStop(f, true); cur = f; } return cv; };
   return {
-    info: { kind: 'lottie', width: data.w, height: data.h, fps: fr, duration: total / fr, alpha: true, audio: false },
+    info: { kind: 'lottie', width: data.w, height: data.h, fps: fr, duration: total / fr, alpha: true, audio: false, palette: lottiePalette(data) },
     async frameAt(t) { return draw(Math.round(t * fr)); },
     async *frames(fps, maxSec, start = 0) {
       const n = Math.max(1, Math.round(Math.min(total / fr - start, maxSec) * fps));

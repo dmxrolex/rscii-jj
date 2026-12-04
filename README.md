@@ -42,6 +42,19 @@ position**, and the export sheet says so ("3 s from 0:04") before you render.
 fps. **Send to chat** renders, uploads and delivers in one go with live progress. Delivery is idempotent,
 rate-limited per user, and errors are reported to the `errors` table.
 
+### Line symbols (Grider-compatible)
+Mode **Lines** draws each cell as a stroked vector symbol (a few line points in a −1…1 box, with a
+`weight` = how much ink it reads as). Built-in sets: Lines, Line letters, Shapes, Arrows. Import your own
+**library.json** (Grider format) or an **SVG** (one symbol per top-level `<g>`, else per shape; curves are
+flattened, weights measured from ink), and export the current set as `library.json`.
+In TGS each cell is one group for the whole clip whose path switches symbol with hold keyframes, so
+line symbols fit about 2–3× more cells in 64 KB than font glyphs, and TGS can go up to **60 fps**
+(set fps in Tune).
+
+### Exact colours from Lottie / TGS
+For Lottie and TGS input the solid fill/stroke colours are read from the file, and in *Real* colour mode
+each cell snaps to its part's exact colour (skipped when the file uses gradients or images).
+
 ## Engine (`src/engine`)
 * **Smart**: 6-D shape-vector glyph matching · **Tone**: brightness ramp sorted by ink coverage
 * **Outline**: Sobel edges drawn as `| / _ \` with an adaptive threshold

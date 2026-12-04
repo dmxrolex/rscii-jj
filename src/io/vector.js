@@ -179,3 +179,59 @@ export const dotLottieBytes = a => zipSync({
   'manifest.json': strToU8(JSON.stringify({ version: '1', generator: 'ASCII Studio', animations: [{ id: 'ascii' }] })),
   'animations/ascii.json': lottieBytes(a),
 });
+
+/* ------------------------------------------------------------------ line symbols */
+/** Line-symbol animation: each grid cell is ONE group for the whole clip. Its path(s) switch
+ *  symbol with hold keyframes, its stroke colour / opacity only change when they really change.
+ *  Paths in a slot share a vertex count across keyframes (Lottie needs that), padded by repeating
+ *  the last point. syms[f][k] = symbol index (0 = empty), symbols = renderer's sorted list (1-based). */
+export function buildSymbolLottie({ syms, colors, solid, symbols, cols, rows, fps, width, height, bg, outFps = 60, maxColors = 14, stroke = 0.1, size = 0.85 }) {
+  const F = syms.length, n = cols * rows;
+  const visible = syms.map(f => { const v = new Uint8Array(n); for (let k = 0; k < n; k++) v[k] = f[k] > 0 ? 1 : 0; return v; });
+  const q = colors ? quantize(colors, visible, maxColors) : { idx: syms.map(() => new Uint8Array(n)), pal: [solid] };
+  const ticks = outFps / fps, total = Math.max(1, Math.round(F * ticks)), T = f => Math.round(f * ticks);
+  const cell = Math.min(width / cols, height / rows), ox = (width - cols * cell) / 2, oy = (height - rows * cell) / 2;
+  const half = cell / 2 * size, sw = Math.max(0.3, r1(cell * stroke));
+  const P = symbols.map(s => (s ? s.paths.map(p => (p.closed ? [...p.vertices, p.vertices[0]] : p.vertices)) : []));
+  const zeros = new Map(), Z = len => zeros.get(len) || (zeros.set(len, Array.from({ length: len }, () => [0, 0])), zeros.get(len));
+  const col = ci => [...q.pal[ci].map(v => Math.round(v * 1000) / 1000), 1];
+  const groups = [];
+  for (let k = 0; k < n; k++) {
+    let first = -1;
+    for (let f = 0; f < F; f++) if (syms[f][k] > 0) { first = f; break; }
+    if (first < 0) continue;
+    const symK = [], opK = [], colK = [];
+    let curS = syms[first][k], lastS = -1, lastO = -1, lastC = -1;
+    for (let f = 0; f < F; f++) {
+      const s = syms[f][k], on = s > 0, t = T(f);
+      if (on) curS = s;
+      if (curS !== lastS) { symK.push([t, curS]); lastS = curS; }
+      const o = on ? 100 : 0;
+      if (o !== lastO) { opK.push([t, o]); lastO = o; }
+      if (on && q.idx[f][k] !== lastC) { lastC = q.idx[f][k]; colK.push([t, lastC]); }
+    }
+    const used = [...new Set(symK.map(x => x[1]))];
+    const slots = Math.max(...used.map(s => P[s].length));
+    const items = [];
+    for (let p = 0; p < slots; p++) {
+      let vc = 2; used.forEach(s => { vc = Math.max(vc, (P[s][p] || P[s][0]).length); });
+      const shape = s => {
+        const poly = P[s][p] || P[s][0], v = [];
+        for (let j = 0; j < vc; j++) { const pt = poly[Math.min(j, poly.length - 1)]; v.push([r1(pt[0] * half), r1(pt[1] * half)]); }
+        return { i: Z(vc), o: Z(vc), v, c: false };
+      };
+      items.push({ ty: 'sh', ks: symK.length === 1 ? { a: 0, k: shape(symK[0][1]) } : { a: 1, k: symK.map(([t, s]) => ({ t, s: [shape(s)], h: 1 })) } });
+    }
+    items.push({ ty: 'st',
+      c: colK.length <= 1 ? { a: 0, k: col(colK[0]?.[1] ?? 0) } : { a: 1, k: colK.map(([t, c]) => ({ t, s: col(c), h: 1 })) },
+      o: opK.length === 1 ? { a: 0, k: opK[0][1] } : { a: 1, k: opK.map(([t, o]) => ({ t, s: [o], h: 1 })) },
+      w: { a: 0, k: sw }, lc: 2, lj: 2, ml: 4 });
+    const cx = k % cols, ry = (k / cols) | 0;
+    groups.push({ ty: 'gr', it: [...items, tr(ox + (cx + 0.5) * cell, oy + (ry + 0.5) * cell)] });
+  }
+  const layers = [layer(1, groups, 0, total)];
+  if (bg) layers.push(layer(2, [{ ty: 'gr', it: [
+    { ty: 'rc', p: { a: 0, k: [width / 2, height / 2] }, s: { a: 0, k: [width, height] }, r: { a: 0, k: 0 } },
+    { ty: 'fl', c: { a: 0, k: [...bg, 1] }, o: { a: 0, k: 100 }, r: 1 }, tr(0, 0)] }], 0, total));
+  return { v: '5.5.2', fr: outFps, ip: 0, op: total, w: width, h: height, nm: 'ASCII', ddd: 0, assets: [], layers };
+}
