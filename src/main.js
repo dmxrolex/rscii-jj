@@ -155,7 +155,7 @@ function showStart() {
 }
 async function showEditor() {
   $('#start').hidden = true; $('#editor').hidden = false;
-  $('#fname').textContent = S.name;
+  $('#fname').innerHTML = `<span>${esc(S.name)}</span>${ic('repeat')}`; hydrate($('#fname'));
   const still = !S.src.info.duration;
   $('#scrubRow').hidden = still;
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
@@ -539,24 +539,61 @@ scrim.onclick = () => { if (!S.job) closeSheet(); };
   });
 })();
 
-/* ---- open picker */
-function sheetPicker() {
-  const body = $('#sheetBody');
-  body.innerHTML = `
-    <div class="sheet-head"><h2>Open</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div>
-    <div class="tiles picker">
-      <button class="tile press" data-x="gallery">${ic('image-play')}<span>Gallery</span></button>
-      <button class="tile press" data-x="chat">${ic('tg')}<span>Telegram</span></button>
-      <button class="tile press" data-x="files">${ic('package')}<span>Files</span></button>
-    </div>
-    <div class="chips-static" style="margin:16px auto 4px">${['MP4', 'GIF', 'WEBM', 'TGS', 'Lottie', 'MOV', 'WebP'].map(x => `<span>${x}</span>`).join('')}</div>`;
-  hydrate(body);
+/* ---- open: a liquid-glass fan that blooms out of whatever you tapped */
+const SOURCES = [
+  ['gallery', 'images', 'Gallery', '#ff9f0a'],
+  ['files', 'folder-open', 'Files', '#64d2ff'],
+  ['sticker', 'sticker', 'Sticker', '#2aabee'],
+];
+const fan = $('#fan');
+fan.innerHTML = `<div class="fan-scrim" data-src="close"></div>
+  ${SOURCES.map(([k, icon, label, col], i) => `<button class="fan-item" data-src="${k}" style="--c:${col};--i:${i}" aria-label="${label}">
+    <span class="bub">${ic(icon)}</span><b>${label}</b></button>`).join('')}
+  <button class="fan-core" data-src="close" aria-label="Close">${ic('plus')}</button>
+  <div class="fan-note" hidden><span class="bub big">${ic('tg')}</span><b>Send it to the bot</b><span class="arrow">↓</span></div>`;
+hydrate(fan);
+function openFan(from) {
+  if (!fan.hidden) return closeFan();
+  stopPlay();
+  const r = from.getBoundingClientRect(), R = Math.min(118, innerWidth / 3.4);
+  const x = Math.max(R + 34, Math.min(innerWidth - R - 34, r.left + r.width / 2)), y = Math.max(76, Math.min(innerHeight - 76, r.top + r.height / 2));
+  const up = y > innerHeight / 2;
+  fan.style.setProperty('--x', x + 'px'); fan.style.setProperty('--y', y + 'px');
+  $$('.fan-item', fan).forEach((el, i) => {
+    const deg = (up ? -150 : 150) + i * (up ? 60 : -60), rad = deg * Math.PI / 180;
+    el.style.setProperty('--dx', Math.round(Math.cos(rad) * R) + 'px');
+    el.style.setProperty('--dy', Math.round(Math.sin(rad) * R) + 'px');
+  });
+  fan.classList.toggle('down', !up);
+  $('.fan-core', fan).style.setProperty('--s', (Math.min(r.width, r.height) / 64).toFixed(2));
+  $('.fan-note', fan).hidden = true; fan.classList.remove('note');
+  fan.hidden = false; void fan.offsetWidth; fan.classList.add('open');
+  haptic.soft(); T.back.show(true);
+}
+function closeFan() {
+  if (fan.hidden) return;
+  fan.classList.remove('open');
+  setTimeout(() => { if (!fan.classList.contains('open')) fan.hidden = true; }, 420);
+  T.back.show(!$('#editor').hidden);
 }
 const pickFile = accept => { const f = $('#file'); f.accept = accept; f.click(); };
 async function fromChat() {
-  try { await T.call('askFile'); haptic.ok(); tg.close(); }
-  catch (e) { fail(e, 'askFile'); }
+  fan.classList.add('note'); $('.fan-note', fan).hidden = false;
+  if (!inTG) { setTimeout(closeFan, 1600); return; }
+  try { await T.call('askFile'); haptic.ok(); setTimeout(() => tg.close(), 1300); }
+  catch (e) { closeFan(); fail(e, 'askFile'); }
 }
+fan.addEventListener('click', e => {
+  const b = e.target.closest('[data-src]'); if (!b) return;
+  const k = b.dataset.src;
+  if (k === 'close') { haptic.tap(); return closeFan(); }
+  haptic.tap();
+  b.classList.add('chosen');
+  setTimeout(() => b.classList.remove('chosen'), 500);
+  if (k === 'gallery') { closeFan(); pickFile('image/*,video/*'); }
+  else if (k === 'files') { closeFan(); pickFile(''); }
+  else if (k === 'sticker') fromChat();
+});
 
 /* ---- export: format grid with what you'll get */
 function exportFacts(fmt) {
@@ -632,9 +669,6 @@ $('#sheetBody').addEventListener('click', e => {
   else if (x === 'send') sendResult();
   else if (x === 'copy') { navigator.clipboard?.writeText(t.dataset.detail || '').then(() => toast('Copied', 'check'), () => {}); }
   else if (x === 'retry') S.retry?.();
-  else if (x === 'gallery') { closeSheet(); pickFile('image/*,video/*'); }
-  else if (x === 'files') { closeSheet(); pickFile(''); }
-  else if (x === 'chat') fromChat();
   else if (x === 'done') closeSheet();
 });
 
@@ -796,7 +830,8 @@ async function sendResult(inFlow = false) {
 }
 
 /* ============================================================ wiring */
-$('#pick').onclick = () => { haptic.tap(); sheetPicker(); openSheet(); };
+$('#pick').onclick = e => openFan(e.currentTarget);
+$('#fname').onclick = e => { if (S.job) return toast('Exporting…', 'loader-circle'); openFan(e.currentTarget); };
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; openFile(f); };
 const goHome = () => { haptic.tap(); if (S.job) return toast('Exporting…', 'loader-circle'); showStart(); };
 $('#close').onclick = goHome;
@@ -812,9 +847,9 @@ cmp.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !$('#editor').hidden && e.target.tagName !== 'INPUT') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
   if (e.key === ' ' && !$('#editor').hidden && e.target.tagName !== 'INPUT' && sheet.hidden) { e.preventDefault(); togglePlay(); }
-  if (e.key === 'Escape' && !sheet.hidden && !S.job) closeSheet();
+  if (e.key === 'Escape') { if (!fan.hidden) closeFan(); else if (!sheet.hidden && !S.job) closeSheet(); }
 });
-T.back.on(() => { if (!sheet.hidden) { if (!S.job) closeSheet(); } else goHome(); });
+T.back.on(() => { if (!fan.hidden) closeFan(); else if (!sheet.hidden) { if (!S.job) closeSheet(); } else goHome(); });
 
 let dragN = 0;
 addEventListener('dragenter', e => { if (e.dataTransfer?.types?.includes('Files')) { dragN++; $('#drop').hidden = false; } });

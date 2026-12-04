@@ -357,3 +357,69 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition-duration: .01s !important; } }
 
 .btn span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ===================================================================== open: liquid-glass fan */
+:root { --glass: rgba(255,255,255,.1); --glass-line: rgba(255,255,255,.22); --glass-hi: rgba(255,255,255,.38); }
+:root.light { --glass: rgba(255,255,255,.62); --glass-line: rgba(255,255,255,.9); --glass-hi: rgba(255,255,255,1); }
+.glass { background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--glass-line); box-shadow: inset 0 1px 0 var(--glass-hi), inset 0 -1px 0 rgba(0,0,0,.18), 0 12px 32px rgba(0,0,0,.35); }
+
+.orb { width: 92px; height: 92px; border-radius: 999px; display: grid; place-items: center; margin: 0 auto;
+  background: var(--accent); color: var(--on-accent);
+  box-shadow: inset 0 2px 0 rgba(255,255,255,.45), inset 0 -3px 0 rgba(0,0,0,.18), 0 14px 40px rgba(48,209,88,.35), 0 0 0 10px rgba(48,209,88,.12);
+  animation: breathe 3.2s ease-in-out infinite; }
+.orb i[data-i] { width: 40px; height: 40px; }
+.orb i[data-i] svg { stroke-width: 2.6; }
+@keyframes breathe { 50% { box-shadow: inset 0 2px 0 rgba(255,255,255,.45), inset 0 -3px 0 rgba(0,0,0,.18), 0 14px 40px rgba(48,209,88,.35), 0 0 0 18px rgba(48,209,88,.06); } }
+
+.title-pill { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 999px; background: var(--surface); flex: 0 1 auto; margin-right: auto; max-width: 46vw; }
+.title-pill span { overflow: hidden; text-overflow: ellipsis; }
+.title-pill i[data-i] { width: 15px; height: 15px; opacity: .7; }
+
+.fan { position: fixed; inset: 0; z-index: 40; --x: 50vw; --y: 50vh; }
+.fan-scrim { position: absolute; inset: 0; background: rgba(0,0,0,.35); -webkit-backdrop-filter: blur(0px); backdrop-filter: blur(0px);
+  opacity: 0; transition: opacity .35s var(--ease), backdrop-filter .35s var(--ease), -webkit-backdrop-filter .35s var(--ease); }
+:root.light .fan-scrim { background: rgba(0,0,0,.18); }
+.fan.open .fan-scrim { opacity: 1; -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%); }
+
+.fan-core, .fan-item { position: absolute; left: var(--x); top: var(--y); }
+.fan-core { width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 999px; display: grid; place-items: center; color: var(--text);
+  background: var(--glass); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--glass-line); box-shadow: inset 0 1px 0 var(--glass-hi), 0 10px 30px rgba(0,0,0,.35);
+  transform: scale(var(--s, 1)) rotate(0); opacity: 0; transition: transform .5s var(--spring), opacity .2s; }
+.fan-core i[data-i] { width: 30px; height: 30px; }
+.fan.open .fan-core { opacity: 1; transform: scale(1) rotate(135deg); }
+
+.fan-item { width: 74px; height: 74px; margin: -37px 0 0 -37px; border-radius: 999px; opacity: 0;
+  transform: translate(0, 0) scale(.2);
+  transition: transform .55s var(--spring) calc(var(--i) * 45ms), opacity .25s calc(var(--i) * 45ms); }
+.fan.open .fan-item { opacity: 1; transform: translate(var(--dx), var(--dy)) scale(1); }
+.fan-item .bub { position: absolute; inset: 0; border-radius: 999px; display: grid; place-items: center;
+  color: var(--c); background: color-mix(in srgb, var(--c) 16%, var(--glass));
+  -webkit-backdrop-filter: blur(22px) saturate(200%); backdrop-filter: blur(22px) saturate(200%);
+  border: 1px solid color-mix(in srgb, var(--c) 45%, var(--glass-line));
+  box-shadow: inset 0 1.5px 0 var(--glass-hi), inset 0 -2px 0 rgba(0,0,0,.2), 0 14px 34px color-mix(in srgb, var(--c) 28%, transparent);
+  transition: transform .3s var(--spring); }
+.fan-item .bub i[data-i] { width: 32px; height: 32px; }
+.fan-item b { position: absolute; top: 82px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 13px; font-weight: 650;
+  color: #fff; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+:root.light .fan-item b { color: #000; text-shadow: 0 1px 8px rgba(255,255,255,.8); }
+.fan-item:active .bub { transform: scale(.88); transition-duration: .1s; }
+.fan-item.chosen .bub { animation: chosen .45s var(--spring); }
+@keyframes chosen { 40% { transform: scale(1.18); } }
+
+/* sticker: "send it to the bot" */
+.fan-note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(.6); opacity: 0; display: grid; justify-items: center; gap: 12px;
+  transition: transform .5s var(--spring), opacity .25s; }
+.fan.note .fan-note { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+.fan.note .fan-item, .fan.note .fan-core { opacity: 0 !important; transition: opacity .2s; pointer-events: none; }
+.fan-note .bub.big { width: 104px; height: 104px; border-radius: 999px; display: grid; place-items: center; color: #2aabee;
+  background: color-mix(in srgb, #2aabee 16%, var(--glass)); -webkit-backdrop-filter: blur(22px) saturate(200%); backdrop-filter: blur(22px) saturate(200%);
+  border: 1px solid color-mix(in srgb, #2aabee 45%, var(--glass-line)); box-shadow: inset 0 1.5px 0 var(--glass-hi), 0 18px 44px rgba(42,171,238,.3); }
+.fan-note .bub.big i[data-i] { width: 56px; height: 56px; animation: fly 1.3s var(--ease) infinite; }
+@keyframes fly { 0% { transform: translate(0,0) } 45% { transform: translate(6px,-6px) rotate(-6deg) } 100% { transform: translate(0,0) } }
+.fan-note b { font-size: 17px; color: #fff; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+:root.light .fan-note b { color: #000; text-shadow: none; }
+.fan-note .arrow { font: 700 26px var(--mono); color: #2aabee; animation: bob 1s ease-in-out infinite; }
+@keyframes bob { 50% { transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .orb, .fan-note .arrow, .fan-note .bub.big i[data-i] { animation: none; } }
