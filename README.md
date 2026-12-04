@@ -1,0 +1,70 @@
+# 👾 ASCII Studio: Telegram Mini App
+
+Turn **any animation** (video, GIF, Telegram sticker, Lottie, photo) into ASCII art and export it
+to **any format**. Everything renders and encodes **in the browser** (WebCodecs), so files never
+leave the device until you send them to the chat. Runs on **Telegram Serverless** (tgcloud).
+
+* Mini App: `https://app8868543012.tgcloud.ai/` (bot menu button **Studio** / `/start`)
+* The bot only does two things: `/start` opens the studio, and it **delivers** finished files to the chat.
+  Users can also **send the bot a sticker / GIF / video**, and it replies with *Open in studio*.
+
+## Formats
+**In:** MP4 · MOV · MKV · WEBM (incl. VP9 alpha / video stickers) · GIF · WebP · APNG · PNG/JPG ·
+**TGS** · **Lottie JSON** · **dotLottie**
+
+| Group | Out | Notes |
+|---|---|---|
+| Video | MP4 · WebM · MOV · MKV · M4V | Keep the original **sound** (toggle). WebM keeps **transparency** |
+| Telegram | **TGS** animated sticker · **Video sticker** (.webm) | Both auto-fit Telegram's sticker limits; sent as a sticker with *Add to my pack* |
+| Image | GIF · animated WebP · APNG · PNG · JPG · PNG frames (.zip) | GIF / WebP / APNG / PNG keep transparency |
+| Vector | **Lottie JSON** · dotLottie | Each character is its real glyph outline |
+| Code | HTML player · TXT | |
+| Audio | M4A | The clip's soundtrack |
+
+### TGS
+`.tgs` is gzipped Lottie: 512×512, 60 fps, ≤ 3 s, ≤ 64 KB, and no text layers, masks, images, effects,
+expressions… So each character is drawn as its **glyph outline** (bezier paths from the bundled DejaVu
+Sans Mono via opentype.js) with only shape layers, groups, fills and transforms. Each cell is run-length
+encoded over time, and runs that share a time span share one layer. If the file is still over 64 KB, the
+exporter steps down detail, fps and then length, and shows what it used.
+
+### Video sticker
+VP9 WebM with alpha, longest side 512 px, ≤ 3 s, ≤ 30 fps, no audio, ≤ 256 KB (bitrate search).
+
+## Engine (`src/engine`)
+* **Smart**: 6-D shape-vector glyph matching · **Tone**: brightness ramp sorted by ink coverage
+* **Outline**: Sobel edges drawn as `| / _ \` with an adaptive threshold
+* **Braille** 2×4 dots with ordered dither · **Blocks** 2×2 quadrants
+* Colour: one colour, shaded, original, two-tone, rainbow. Also glow, CRT lines, invert, contrast,
+  brightness, fps, length, and custom characters in any script.
+
+## Telegram integration
+* Full screen on phones (`requestFullscreen`), so Telegram's header is hidden and the layout follows the
+  safe area and content safe area insets. Vertical swipes are disabled, and the theme, header, background
+  and bottom-bar colours follow Telegram.
+* BackButton, HapticFeedback, and a closing confirmation while an export runs.
+* **Auth**: endpoints get the platform-verified `initData` (`ctx.initData.user`). The look you pick
+  follows your account across devices (`me`, `saveSettings`).
+* **To chat**: the file is uploaded in about 384 KB base64 chunks (`putChunk`), then `deliver`
+  assembles it and sends it as a sticker, video or document.
+
+## Develop & deploy
+```bash
+npm install
+npm run dev          # local UI (Telegram features need the real Mini App)
+npm run deploy       # vite build + tgcloud push (needs TGCLOUD_TOKEN or `npx tgcloud login`)
+npx tgcloud migrate  # after changing tgcloud/schema.js
+```
+Bot settings in @BotFather: *Bot Settings → Configure Mini App* → enable it and set the URL above
+(this also enables the "Open" button in the profile). Set *Launch mode* to **Fullscreen** if you want it
+everywhere.
+
+## Layout
+```
+src/engine/   render.js (glyph atlas, shape vectors, edges, braille, colour, glow) · settings.js
+src/io/       decode.js (mediabunny, ImageDecoder, gifuct, lottie-web) · encode.js (all exports) · vector.js (Lottie/TGS)
+src/main.js   UI · src/tg.js Telegram glue · src/ui/ CSS + Lucide icons
+tgcloud/      schema.js · handlers/ (message, callback_query) · endpoints/ (me, saveSettings, putChunk, deliver, getSource)
+```
+Fonts: DejaVu Sans Mono (`public/fonts/DejaVu-LICENSE.txt`). Icons: Lucide (ISC). Libraries:
+mediabunny (MPL-2.0), lottie-web (MIT), fflate, opentype.js, gifenc, gifuct-js (MIT).

@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/@tgcloud/cli/schema/tgcloud.json",
+  // The Mini App: Vite builds into dist/, `npm run deploy` builds and pushes it.
+  "static": {
+    "source": "dist",
+    "immutable": ["/assets/*"]
+  }
+}

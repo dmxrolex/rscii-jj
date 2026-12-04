@@ -1,0 +1,26 @@
+{
+  "name": "rscii-jj",
+  "private": true,
+  "devDependencies": {
+    "@tgcloud/cli": "^0.2.0",
+    "vite": "^8.4.1"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "deploy": "vite build && tgcloud push",
+    "migrate": "tgcloud migrate",
+    "status": "tgcloud status",
+    "webhook": "tgcloud webhook"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "gifenc": "^1.0.3",
+    "gifuct-js": "^2.1.2",
+    "lottie-web": "^5.13.0",
+    "mediabunny": "^1.66.5",
+    "opentype.js": "^2.0.0"
+  },
+  "type": "module"
+}

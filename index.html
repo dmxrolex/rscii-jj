@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark light">
+<title>ASCII Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2330d158'/%3E%3Ctext x='32' y='44' font-family='monospace' font-size='34' font-weight='700' text-anchor='middle' fill='%23000'%3E%40%3C/text%3E%3C/svg%3E">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ START ============ -->
+  <section id="start" class="screen">
+    <div class="me" id="me" hidden></div>
+    <div class="hero">
+      <pre id="donut" aria-hidden="true"></pre>
+      <h1>ASCII Studio</h1>
+      <p class="muted">Any animation → living text</p>
+    </div>
+    <div class="start-actions">
+      <button class="btn primary big press" id="pick"><i data-i="upload"></i><span>Upload</span></button>
+      <button class="btn tonal big press" id="sample"><i data-i="sparkles"></i><span>Try sample</span></button>
+    </div>
+    <div class="chips-static" aria-label="Supported formats">
+      <span>MP4</span><span>GIF</span><span>WEBM</span><span>TGS</span><span>Lottie</span><span>MOV</span><span>WebP</span>
+    </div>
+    <input type="file" id="file" hidden
+      accept="video/*,image/*,.tgs,.json,.lottie,.webm,.gif,.webp,.apng,.mov,.mkv,.avi">
+  </section>
+
+  <!-- ============ EDITOR ============ -->
+  <section id="editor" class="screen" hidden>
+    <header class="topbar">
+      <button class="icon-btn press" id="close" aria-label="New file"><i data-i="x"></i></button>
+      <div class="title-pill" id="fname">file</div>
+      <div class="row gap6">
+        <button class="icon-btn press" id="undo" aria-label="Undo" disabled><i data-i="undo-2"></i></button>
+        <button class="icon-btn press" id="redo" aria-label="Redo" disabled><i data-i="redo-2"></i></button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <div class="stage-wrap">
+        <div class="stage" id="stage">
+          <canvas id="pv" aria-label="Preview"></canvas>
+          <canvas id="orig" hidden></canvas>
+          <div class="stage-badge" id="busy" hidden><span class="spinner"></span></div>
+          <button class="stage-btn left press" id="play" aria-label="Play"><i data-i="play"></i></button>
+          <button class="stage-btn press" id="compare" aria-label="Hold to compare"><i data-i="eye"></i></button>
+        </div>
+        <div class="scrub" id="scrubRow">
+          <i data-i="timer" class="muted"></i>
+          <input type="range" id="scrub" min="0" max="1" step="0.01" value="0.5" aria-label="Preview time">
+        </div>
+      </div>
+
+      <aside class="side">
+        <nav class="dock" id="dock" role="tablist">
+          <span class="dock-thumb" id="dockThumb"></span>
+          <button class="dock-btn press" data-tab="style" role="tab"><i data-i="wand-sparkles"></i><b>Style</b></button>
+          <button class="dock-btn press" data-tab="mode" role="tab"><i data-i="shapes"></i><b>Mode</b></button>
+          <button class="dock-btn press" data-tab="chars" role="tab"><i data-i="type"></i><b>Chars</b></button>
+          <button class="dock-btn press" data-tab="color" role="tab"><i data-i="palette"></i><b>Color</b></button>
+          <button class="dock-btn press" data-tab="bg" role="tab"><i data-i="paint-bucket"></i><b>Back</b></button>
+          <button class="dock-btn press" data-tab="tune" role="tab"><i data-i="sliders-horizontal"></i><b>Tune</b></button>
+        </nav>
+        <div class="panel" id="panel"></div>
+        <div class="export-bar">
+          <button class="btn primary big press wide" id="exportBtn"><i data-i="download"></i><span>Export</span></button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============ EXPORT SHEET ============ -->
+  <div class="scrim" id="scrim" hidden></div>
+  <div class="sheet" id="sheet" hidden role="dialog" aria-modal="true" aria-label="Export">
+    <div class="grabber" id="grabber"><span></span></div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+
+  <div class="drop" id="drop" hidden><div><i data-i="upload"></i><b>Drop</b></div></div>
+  <div class="toast" id="toast" hidden></div>
+</div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

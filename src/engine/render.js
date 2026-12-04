@@ -1,0 +1,400 @@
+// ASCII renderer (browser). Port of the Python engine.
+//
+// ramp    luminance -> glyphs sorted by ink coverage
+// shape   6-D shape-vector matching (after Alex Harri, "ASCII characters are not pixels", 2026)
+// edges   Acerola-style Sobel outline: | / _ \ over a brightness fill, adaptive threshold
+// braille 2x4 dots per cell, ordered dithering (stable in motion)
+// blocks  2x2 quadrant blocks
+import { hexRgb } from './settings.js';
+
+export const FONT = 'AsciiMono';
+export const EDGE_CHARS = '|/_\\';
+const QUADRANTS = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█';
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
+
+let fontsReady = null;
+export function loadFonts(base = '') {
+  if (!fontsReady) {
+    const reg = new FontFace(FONT, `url(${base}fonts/DejaVuSansMono.ttf)`, { weight: '400' });
+    const bold = new FontFace(FONT, `url(${base}fonts/DejaVuSansMono-Bold.ttf)`, { weight: '700' });
+    fontsReady = Promise.all([reg.load(), bold.load()]).then(fs => { fs.forEach(f => document.fonts.add(f)); });
+  }
+  return fontsReady;
+}
+
+const canvas = (w, h) => {
+  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+  const c = document.createElement('canvas'); c.width = w; c.height = h; return c;
+};
+
+/* ------------------------------------------------------------------ glyphs */
+export function cellMetrics(size, bold) {
+  const c = canvas(8, 8).getContext('2d');
+  c.font = `${bold ? 700 : 400} ${size}px ${FONT}`;
+  const m = c.measureText('M');
+  const cw = Math.max(2, Math.round(m.width));
+  const asc = Math.ceil(m.fontBoundingBoxAscent ?? size * 0.93);
+  const desc = Math.ceil(m.fontBoundingBoxDescent ?? size * 0.24);
+  return { cw, ch: asc + desc, asc };
+}
+
+const cache = new Map();
+function memo(key, fn) { if (!cache.has(key)) { if (cache.size > 40) cache.clear(); cache.set(key, fn()); } return cache.get(key); }
+
+function shapeVectors(masks, n, cw, ch) {
+  const out = new Float32Array(n * 6);
+  const ys = [0, Math.round(ch / 3), Math.round(ch * 2 / 3), ch], xs = [0, Math.round(cw / 2), cw];
+  for (let g = 0; g < n; g++) {
+    const base = g * cw * ch;
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 2; c++) {
+      let s = 0, cnt = 0;
+      for (let y = ys[r]; y < ys[r + 1]; y++) for (let x = xs[c]; x < xs[c + 1]; x++) { s += masks[base + y * cw + x]; cnt++; }
+      out[g * 6 + r * 2 + c] = cnt ? s / cnt / 255 : 0;
+    }
+  }
+  let mx = 1e-6; for (const v of out) mx = Math.max(mx, v);
+  for (let i = 0; i < out.length; i++) out[i] /= mx;
+  return out;
+}
+
+/** Text glyph set: unique printable chars, sorted by ink coverage. */
+export function glyphSet(charset, size, bold) {
+  return memo(`t|${charset}|${size}|${bold}`, () => {
+    const { cw, ch, asc } = cellMetrics(size, bold);
+    const cv = canvas(cw, ch), ctx = cv.getContext('2d', { willReadFrequently: true });
+    const uniq = [...new Set([...charset])].filter(c => c === ' ' || /\S/u.test(c));
+    if (!uniq.length) uniq.push(' ', '#');
+    const list = [];
+    for (const c of uniq) {
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.font = `${bold ? 700 : 400} ${size}px ${FONT}`;
+      ctx.fillStyle = '#fff'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(c, 0, asc);
+      const d = ctx.getImageData(0, 0, cw, ch).data;
+      const m = new Uint8Array(cw * ch); let cov = 0;
+      for (let i = 0; i < m.length; i++) { m[i] = d[i * 4 + 3]; cov += m[i]; }
+      list.push({ c, m, cov });
+    }
+    list.sort((a, b) => a.cov - b.cov);
+    const masks = new Uint8Array(list.length * cw * ch);
+    list.forEach((g, i) => masks.set(g.m, i * cw * ch));
+    return { chars: list.map(g => g.c), masks, n: list.length, cw, ch, shapes: shapeVectors(masks, list.length, cw, ch) };
+  });
+}
+
+export function brailleSet(size, bold) {
+  return memo(`b|${size}|${bold}`, () => {
+    const { cw, ch } = cellMetrics(size, bold);
+    const S = 4, W = cw * S, H = ch * S, big = canvas(W, H), bctx = big.getContext('2d');
+    const small = canvas(cw, ch), sctx = small.getContext('2d', { willReadFrequently: true });
+    const rad = Math.max(1.2, Math.min(W / 4, H / 8) * 0.62);
+    const pos = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [0, 3], [1, 3]];
+    const masks = new Uint8Array(256 * cw * ch);
+    for (let code = 0; code < 256; code++) {
+      bctx.clearRect(0, 0, W, H); bctx.fillStyle = '#fff';
+      pos.forEach(([x, y], bit) => {
+        if (code >> bit & 1) { bctx.beginPath(); bctx.arc((x + 0.5) * W / 2, (y + 0.5) * H / 4, rad, 0, 7); bctx.fill(); }
+      });
+      sctx.clearRect(0, 0, cw, ch); sctx.imageSmoothingQuality = 'high'; sctx.drawImage(big, 0, 0, cw, ch);
+      const d = sctx.getImageData(0, 0, cw, ch).data;
+      for (let i = 0; i < cw * ch; i++) masks[code * cw * ch + i] = d[i * 4 + 3];
+    }
+    return { chars: Array.from({ length: 256 }, (_, i) => String.fromCharCode(0x2800 + i)), masks, n: 256, cw, ch };
+  });
+}
+
+export function blockSet(size, bold) {
+  return memo(`q|${size}|${bold}`, () => {
+    const { cw, ch } = cellMetrics(size, bold);
+    const gap = cw >= 6 ? 1 : 0, hx = cw >> 1, hy = ch >> 1;
+    const masks = new Uint8Array(16 * cw * ch);
+    for (let code = 0; code < 16; code++) for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const top = y < hy - gap, bot = y >= hy && y < ch - gap, left = x < hx - gap, right = x >= hx && x < cw - gap;
+      const on = (code & 1 && top && left) || (code & 2 && top && right) || (code & 4 && bot && left) || (code & 8 && bot && right);
+      if (on) masks[code * cw * ch + y * cw + x] = 255;
+    }
+    return { chars: [...QUADRANTS], masks, n: 16, cw, ch };
+  });
+}
+
+/* ------------------------------------------------------------------ sampling */
+// Draw a source into a (w, h) grid with good area averaging: draw at 2x, then box 2x2.
+const scratch = { c: null, ctx: null };
+function sample(src, w, h) {
+  const W = w * 2, H = h * 2;
+  if (!scratch.c || scratch.c.width !== W || scratch.c.height !== H) {
+    scratch.c = canvas(W, H); scratch.ctx = scratch.c.getContext('2d', { willReadFrequently: true });
+  }
+  const ctx = scratch.ctx;
+  ctx.clearRect(0, 0, W, H); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, W, H);
+  const d = ctx.getImageData(0, 0, W, H).data;
+  const r = new Float32Array(w * h), g = new Float32Array(w * h), b = new Float32Array(w * h), a = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let sr = 0, sg = 0, sb = 0, sa = 0;
+    for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+      const o = ((y * 2 + dy) * W + x * 2 + dx) * 4, al = d[o + 3];
+      // un-premultiplied canvas data: weight colour by alpha
+      sr += d[o] * al; sg += d[o + 1] * al; sb += d[o + 2] * al; sa += al;
+    }
+    const i = y * w + x;
+    a[i] = sa / 1020;
+    if (sa > 0) { r[i] = sr / sa / 255; g[i] = sg / sa / 255; b[i] = sb / sa / 255; }
+  }
+  return { r, g, b, a, w, h };
+}
+const luma = (r, g, b) => r * 0.2126 + g * 0.7152 + b * 0.0722;
+
+/* ------------------------------------------------------------------ renderer */
+export class Renderer {
+  constructor(s, srcW, srcH) {
+    this.s = s;
+    this.cols = Math.max(8, s.cols | 0);
+    this.fontSize = Math.max(6, Math.min(28, Math.round(s.out_width / (this.cols * 0.602))));
+    if (s.mode === 'braille') this.gs = brailleSet(this.fontSize, s.bold);
+    else if (s.mode === 'blocks') this.gs = blockSet(this.fontSize, s.bold);
+    else this.gs = glyphSet(s.charset || ' #', this.fontSize, s.bold);
+    if (s.mode === 'edges') this.egs = glyphSet(EDGE_CHARS, this.fontSize, s.bold);
+    this.cw = this.gs.cw; this.ch = this.gs.ch;
+    this.rows = Math.max(4, Math.round(this.cols * (srcH / srcW) * (this.cw / this.ch)));
+    this.width = this.cols * this.cw; this.height = this.rows * this.ch;
+    this.lo = 0; this.hi = 1; this.edgeThr = 0.05;
+    this.fg = hexRgb(s.fg); this.fg2 = hexRgb(s.fg2);
+    this.transparent = s.bg === 'transparent';
+    this.bg = this.transparent ? [0, 0, 0] : hexRgb(s.bg);
+    this.space = Math.max(0, this.gs.chars.indexOf(' '));
+    if (s.mode === 'edges') this.edgeIdx = [...EDGE_CHARS].map(c => this.egs.chars.indexOf(c));
+    this.out = canvas(this.width, this.height);
+    this.octx = this.out.getContext('2d', { willReadFrequently: true });
+    this.img = this.octx.createImageData(this.width, this.height);
+    const n = this.cols * this.rows;
+    this.idx = new Int32Array(n); this.eidx = new Int8Array(n); this.empty = new Uint8Array(n);
+    this.col = new Float32Array(n * 3);
+  }
+
+  tone(l) {
+    const s = this.s;
+    l = (l - this.lo) / Math.max(this.hi - this.lo, 1e-3);
+    l = (l - 0.5) * s.contrast + 0.5 + s.brightness;
+    l = l < 0 ? 0 : l > 1 ? 1 : l;
+    return s.invert ? 1 - l : l;
+  }
+
+  /** Auto-levels + edge threshold from one representative frame (no flicker). */
+  calibrate(src) {
+    const sm = sample(src, Math.min(256, this.cols * 3), Math.min(256, this.rows * 3));
+    const hist = new Uint32Array(256); let n = 0;
+    for (let i = 0; i < sm.a.length; i++) if (sm.a[i] > 0.5) { hist[Math.min(255, luma(sm.r[i], sm.g[i], sm.b[i]) * 255 | 0)]++; n++; }
+    if (n > 16) {
+      const pct = p => { let acc = 0; for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc >= n * p) return i / 255; } return 1; };
+      const lo = pct(0.01), hi = pct(0.99);
+      if (hi - lo > 0.08) { this.lo = lo; this.hi = hi; }
+    }
+    if (this.s.mode === 'edges') {
+      const { mag } = this.edgeField(src);
+      const sorted = Float32Array.from(mag).sort();
+      const p = (96 - 26 * this.s.edge_sensitivity) / 100;
+      this.edgeThr = Math.max(0.015, sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]);
+    }
+  }
+
+  edgeField(src) {
+    const C = this.cols, R = this.rows, W = C * 4, H = R * 8;
+    const sm = sample(src, W, H);
+    const hasA = sm.a.some(v => v < 0.99);
+    let L = new Float32Array(W * H);
+    for (let i = 0; i < L.length; i++) L[i] = this.tone(luma(sm.r[i], sm.g[i], sm.b[i])) * (hasA ? (sm.a[i] > 0.4 ? 1 : 0) : 1);
+    // separable gaussian, sigma 1
+    const k = [0.0545, 0.2442, 0.4026, 0.2442, 0.0545], T = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let s = 0; for (let j = -2; j <= 2; j++) s += k[j + 2] * L[y * W + Math.min(W - 1, Math.max(0, x + j))]; T[y * W + x] = s;
+    }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let s = 0; for (let j = -2; j <= 2; j++) s += k[j + 2] * T[Math.min(H - 1, Math.max(0, y + j)) * W + x]; L[y * W + x] = s;
+    }
+    const mag = new Float32Array(W * H), bin = new Uint8Array(W * H);
+    const at = (x, y) => L[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) / 8;
+      const gy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) / 8;
+      mag[y * W + x] = Math.hypot(gx, gy);
+      let ang = Math.atan2(gy, gx); if (ang < 0) ang += Math.PI;
+      bin[y * W + x] = Math.round(ang / (Math.PI / 4)) % 4;
+    }
+    return { mag, bin, W, H };
+  }
+
+  /** Render one frame. src = any CanvasImageSource. Returns the output canvas. */
+  render(src, t = 0, raster = true) {
+    const s = this.s, C = this.cols, R = this.rows, n = C * R, gs = this.gs;
+    const cell = sample(src, C, R);
+    let hasA = false; for (let i = 0; i < n; i++) if (cell.a[i] < 0.99) { hasA = true; break; }
+    const cl = new Float32Array(n);
+    for (let i = 0; i < n; i++) cl[i] = this.tone(luma(cell.r[i], cell.g[i], cell.b[i]));
+    const idx = this.idx, empty = this.empty;
+    empty.fill(0); this.eidx.fill(-1);
+
+    if (s.mode === 'braille' || s.mode === 'blocks') {
+      const sx = 2, sy = s.mode === 'braille' ? 4 : 2;
+      const order = s.mode === 'braille' ? [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [0, 3], [1, 3]] : [[0, 0], [1, 0], [0, 1], [1, 1]];
+      const sub = sample(src, C * sx, R * sy), W = C * sx;
+      for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+        let code = 0;
+        order.forEach(([x, y], bit) => {
+          const X = c * sx + x, Y = r * sy + y, i = Y * W + X;
+          const l = this.tone(luma(sub.r[i], sub.g[i], sub.b[i])) * (sub.a[i] > 0.4 ? 1 : 0);
+          const th = s.dither ? 0.15 + BAYER[(Y & 3) * 4 + (X & 3)] * 0.7 : 0.5;
+          if (l > th) code |= 1 << bit;
+        });
+        idx[r * C + c] = code;
+      }
+    } else {
+      if (s.mode === 'shape') {
+        const sub = sample(src, C * 2, R * 3), W = C * 2, G = gs.shapes, N = gs.n, v = new Float32Array(6);
+        for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+          let m = 0;
+          for (let k = 0; k < 6; k++) {
+            const i = (r * 3 + (k >> 1)) * W + c * 2 + (k & 1);
+            v[k] = this.tone(luma(sub.r[i], sub.g[i], sub.b[i])) * (sub.a[i] > 0.4 ? 1 : 0);
+            if (v[k] > m) m = v[k];
+          }
+          if (m > 1e-4) for (let k = 0; k < 6; k++) v[k] = Math.pow(v[k] / m, 1.6) * m;
+          let best = 0, bd = Infinity;
+          for (let g = 0; g < N; g++) {
+            let d = 0; for (let k = 0; k < 6; k++) { const e = v[k] - G[g * 6 + k]; d += e * e; }
+            if (d < bd) { bd = d; best = g; }
+          }
+          idx[r * C + c] = best;
+        }
+      } else {
+        const N = gs.n;
+        for (let i = 0; i < n; i++) idx[i] = Math.min(N - 1, Math.max(0, Math.round(cl[i] * (N - 1))));
+      }
+      for (let i = 0; i < n; i++) {
+        if (hasA ? cell.a[i] < 0.35 : (s.remove_bg && !s.invert && cl[i] < 0.06)) { empty[i] = 1; idx[i] = this.space; }
+      }
+      if (s.mode === 'edges') {
+        const { mag, bin, W } = this.edgeField(src);
+        for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+          if (empty[r * C + c]) continue;
+          const votes = [0, 0, 0, 0];
+          for (let y = 0; y < 8; y++) for (let x = 0; x < 4; x++) {
+            const i = (r * 8 + y) * W + c * 4 + x;
+            if (mag[i] > this.edgeThr) votes[bin[i]]++;
+          }
+          let b = 0; for (let k = 1; k < 4; k++) if (votes[k] > votes[b]) b = k;
+          if (votes[b] >= 4) this.eidx[r * C + c] = b;
+        }
+      }
+    }
+
+    this.colors(cell, cl, t);
+    if (!raster) return null;
+    this.raster();
+    this.finish();
+    return this.out;
+  }
+
+  colors(cell, cl, t) {
+    const s = this.s, C = this.cols, R = this.rows, col = this.col;
+    for (let i = 0; i < C * R; i++) {
+      let r, g, b;
+      const l = cl[i];
+      switch (s.color_mode) {
+        case 'original': {
+          r = cell.r[i]; g = cell.g[i]; b = cell.b[i];
+          const v = Math.max(r, g, b), k = (0.45 + 0.55 * Math.sqrt(v)) / Math.max(v, 1e-3);
+          r *= k; g *= k; b *= k;
+          if (s.invert) { r = 1 - r; g = 1 - g; b = 1 - b; }
+          break;
+        }
+        case 'shaded': { const k = 0.45 + 0.55 * l; [r, g, b] = this.fg.map(x => x * k); break; }
+        case 'gradient': [r, g, b] = this.fg.map((x, j) => x * (1 - l) + this.fg2[j] * l); break;
+        case 'rainbow': {
+          const x = i % C, y = (i / C) | 0;
+          [r, g, b] = hsv(((x / C) * 0.8 + (y / R) * 0.4 + t * 0.02) % 1, 0.85, 1); break;
+        }
+        default: [r, g, b] = this.fg;
+      }
+      col[i * 3] = r; col[i * 3 + 1] = g; col[i * 3 + 2] = b;
+    }
+  }
+
+  raster() {
+    const C = this.cols, R = this.rows, cw = this.cw, ch = this.ch, W = this.width;
+    const d = this.img.data, gs = this.gs, eg = this.egs, col = this.col;
+    const [br, bgc, bb] = this.bg.map(v => v * 255), ba = this.transparent ? 0 : 255;
+    for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+      const i = r * C + c, e = this.eidx[i];
+      const set = e >= 0 ? eg : gs, gi = e >= 0 ? this.edgeIdx[e] : this.idx[i];
+      const mk = gi * cw * ch, cr = col[i * 3] * 255, cg = col[i * 3 + 1] * 255, cb = col[i * 3 + 2] * 255;
+      const masks = set.masks;
+      for (let y = 0; y < ch; y++) {
+        let o = ((r * ch + y) * W + c * cw) * 4, m = mk + y * cw;
+        for (let x = 0; x < cw; x++, o += 4, m++) {
+          const a = masks[m] / 255;
+          if (this.transparent) { d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = a * 255; }
+          else { d[o] = br + (cr - br) * a; d[o + 1] = bgc + (cg - bgc) * a; d[o + 2] = bb + (cb - bb) * a; d[o + 3] = ba; }
+        }
+      }
+    }
+    this.octx.putImageData(this.img, 0, 0);
+  }
+
+  finish() {
+    const s = this.s, ctx = this.octx, W = this.width, H = this.height;
+    if (s.glow > 0) {
+      if (!this.glowBuf) {
+        this.glowSrc = canvas(W, H);
+        this.glowS1 = canvas(Math.max(2, Math.round(W / 5)), Math.max(2, Math.round(H / 5)));
+        this.glowS2 = canvas(Math.max(2, Math.round(W / 14)), Math.max(2, Math.round(H / 14)));
+        this.glowBuf = true;
+      }
+      // glow only from the glyphs: copy them without background
+      const gctx = this.glowSrc.getContext('2d');
+      gctx.clearRect(0, 0, W, H);
+      if (this.transparent) gctx.drawImage(this.out, 0, 0);
+      else {
+        const im = gctx.createImageData(W, H), src = this.img.data, dst = im.data, bgv = this.bg.map(v => v * 255);
+        for (let o = 0; o < src.length; o += 4) {
+          const dr = src[o] - bgv[0], dg = src[o + 1] - bgv[1], db = src[o + 2] - bgv[2];
+          if (dr || dg || db) { dst[o] = src[o]; dst[o + 1] = src[o + 1]; dst[o + 2] = src[o + 2]; dst[o + 3] = Math.min(255, Math.abs(dr) + Math.abs(dg) + Math.abs(db)); }
+        }
+        gctx.putImageData(im, 0, 0);
+      }
+      for (const [buf, k] of [[this.glowS1, 0.9], [this.glowS2, 0.6]]) {
+        const b = buf.getContext('2d'); b.clearRect(0, 0, buf.width, buf.height);
+        b.imageSmoothingEnabled = true; b.imageSmoothingQuality = 'high';
+        b.drawImage(this.glowSrc, 0, 0, buf.width, buf.height);
+        ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = Math.min(1, s.glow * k);
+        ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(buf, 0, 0, W, H); ctx.restore();
+      }
+    }
+    if (s.scanlines) {
+      ctx.save(); ctx.globalCompositeOperation = 'source-atop'; ctx.fillStyle = 'rgba(0,0,0,.45)';
+      for (let y = 1; y < H; y += 3) ctx.fillRect(0, y, W, 1);
+      ctx.restore();
+    }
+  }
+
+  /** Characters of the last frame as rows of strings. */
+  text() {
+    const C = this.cols, R = this.rows, out = [];
+    for (let r = 0; r < R; r++) {
+      let line = '';
+      for (let c = 0; c < C; c++) {
+        const i = r * C + c, e = this.eidx[i];
+        line += e >= 0 ? EDGE_CHARS[e] : this.gs.chars[this.idx[i]];
+      }
+      out.push(line);
+    }
+    return out;
+  }
+}
+
+function hsv(h, s, v) {
+  const i = Math.floor(h * 6) % 6, f = h * 6 - Math.floor(h * 6);
+  const p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  return [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i];
+}
