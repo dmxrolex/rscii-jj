@@ -82,19 +82,29 @@ export async function available(info) {
 }
 
 /* ------------------------------------------------------------------ frame pump */
-function plan(source, s, { fps = s.fps, seconds = s.max_seconds, video = false } = {}) {
+function plan(source, s, { fps = s.fps, seconds = s.max_seconds, video = false, start = 0 } = {}) {
   const info = source.info, still = !info.duration;
   // a still picture stays one frame, unless it moves (rainbow) or the format is a video
-  if (still && !video && s.color_mode !== 'rainbow') return { fps, sec: 1 / fps, n: 1, still };
-  const sec = still ? Math.min(3, seconds) : Math.min(info.duration, seconds);
-  return { fps, sec, n: Math.max(1, Math.round(sec * fps)), still };
+  if (still && !video && s.color_mode !== 'rainbow') return { fps, sec: 1 / fps, n: 1, still, start: 0 };
+  start = still ? 0 : Math.max(0, Math.min(start, info.duration - 0.05));
+  const sec = still ? Math.min(3, seconds) : Math.min(info.duration - start, seconds);
+  return { fps, sec, n: Math.max(1, Math.round(sec * fps)), still, start };
+}
+
+/** Telegram stickers last <= 3 s: a longer clip uses the 3 s starting at the playhead. */
+export const STICKER_SEC = 3;
+export function stickerWindow(info, time = 0) {
+  const d = info.duration || 0;
+  if (d <= STICKER_SEC + 0.05) return { start: 0, sec: Math.min(STICKER_SEC, d || STICKER_SEC), trimmed: false };
+  const start = Math.max(0, Math.min(time, d - STICKER_SEC));
+  return { start, sec: STICKER_SEC, trimmed: true };
 }
 
 /** Yields [rendererCanvasOrNull, i, t] for every output frame. */
 async function* pump(source, r, p, raster = true, signal) {
   let i = 0;
   const gen = p.still ? (async function* () { const f = await source.frameAt(0); for (let k = 0; k < p.n; k++) yield f; })()
-                      : source.frames(p.fps, p.sec);
+                      : source.frames(p.fps, p.sec, p.start || 0);
   for await (const f of gen) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     const t = i / p.fps;
@@ -104,10 +114,10 @@ async function* pump(source, r, p, raster = true, signal) {
   }
 }
 
-async function makeRenderer(source, s, override = {}) {
+async function makeRenderer(source, s, override = {}, at = null) {
   const r = new Renderer({ ...s, ...override }, source.info.width, source.info.height);
   const info = source.info;
-  r.calibrate(await source.frameAt(info.duration ? Math.min(info.duration * 0.3, 2) : 0));
+  r.calibrate(await source.frameAt(at ?? (info.duration ? Math.min(info.duration * 0.3, 2) : 0)));
   return r;
 }
 
@@ -131,18 +141,18 @@ const flatBg = s => (s.bg === 'transparent' ? '#000000' : s.bg);
 export async function exportAs(fmt, { source, settings: s, sound = true, onProgress = () => {}, signal, time = 0, baseName = 'ascii' }) {
   const [, , ext, mime] = FORMATS[fmt];
   const name = `${baseName}${fmt === 'sticker' ? '_sticker' : ''}.${ext}`;
-  const done = (data, note) => ({ blob: data instanceof Blob ? data : new Blob([data], { type: mime }), name, note });
+  const done = (data, note, meta = {}) => ({ blob: data instanceof Blob ? data : new Blob([data], { type: mime }), name, note, meta });
   onProgress(0);
   switch (fmt) {
     case 'mp4': case 'webm': case 'mov': case 'mkv': case 'm4v': return done(...await video(fmt, source, s, sound, onProgress, signal));
-    case 'sticker': return done(...await sticker(source, s, onProgress, signal));
+    case 'sticker': return done(...await sticker(source, s, onProgress, signal, time));
     case 'm4a': return done(await audioOnly(source, s, onProgress));
     case 'gif': return done(await gif(source, s, onProgress, signal));
     case 'webp': return done(await animWebp(source, s, onProgress, signal));
     case 'apng': return done(await apng(source, s, onProgress, signal));
     case 'frames': return done(await framesZip(source, s, onProgress, signal));
     case 'png': case 'jpg': return done(await still(source, s, fmt, time));
-    case 'tgs': return done(...await tgs(source, s, onProgress, signal));
+    case 'tgs': return done(...await tgs(source, s, onProgress, signal, time));
     case 'lottie': case 'dotlottie': return done(await lottie(fmt, source, s, onProgress, signal));
     case 'html': return done(await html(source, s, onProgress, signal));
     case 'txt': return done(await txt(source, s, onProgress, signal));
@@ -212,37 +222,81 @@ async function audioOnly(source, s, onProgress) {
   return output.target.buffer;
 }
 
-/* Telegram video sticker: VP9 WebM, one side 512 px, <= 3 s, <= 30 fps, <= 256 KB, no audio */
-async function sticker(source, s, onProgress, signal) {
-  const fps = Math.min(30, s.fps), sec = Math.min(3, s.max_seconds);
-  const r = await makeRenderer(source, s), p = plan(source, s, { fps, seconds: sec, video: true });
-  const k = 512 / Math.max(r.width, r.height);
-  const w = even(r.width * k), h = even(r.height * k);
-  const frame = framer(w, h, { flatten: false });
-  const frames = [];
-  for await (const [cv, i] of pump(source, r, p, true, signal)) {
-    frames.push(await createImageBitmap(frame(cv)));
-    onProgress((i + 1) / p.n * 0.5);
-  }
-  const c = mk(w, h), ctx = c.getContext('2d');
-  let best = null;
-  for (const [n, bitrate] of [600e3, 400e3, 260e3, 160e3, 100e3, 60e3].entries()) {
-    const output = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() });
-    const vsrc = new CanvasSource(c, { codec: 'vp9', bitrate, keyFrameInterval: 3, alpha: 'keep' });
-    output.addVideoTrack(vsrc, { frameRate: fps });
-    await output.start();
-    for (let i = 0; i < frames.length; i++) {
-      ctx.clearRect(0, 0, w, h); ctx.drawImage(frames[i], 0, 0);
-      await vsrc.add(i / fps, 1 / fps);
+/* Telegram video sticker: VP9 WebM, one side 512 px, <= 3 s, <= 30 fps, <= 256 KB, no audio.
+   Quality-first fit:
+   - glyphs are rendered at their final size (crisp text compresses far better than a downscale)
+   - opaque unless the background is transparent (alpha is a second stream, ~2x the size)
+   - per pass, the bitrate is searched toward the limit (VP9 overshoots on busy text, so measure)
+   - if a pass can't fit, the next one calms the animation (stability, frame rate, then detail)
+     instead of smearing the picture with a starved bitrate. */
+export const STICKER_MAX = 256 * 1024;
+async function sticker(source, s, onProgress, signal, time = 0) {
+  const win = stickerWindow(source.info, time);
+  const transparent = s.bg === 'transparent';
+  const top = Math.min(30, Math.max(15, s.fps));
+  const base = Math.max(s.stable ?? 0.35, 0.45);
+  const passes = [
+    { fps: top, stable: base, k: 1 },
+    { fps: Math.min(top, 24), stable: Math.max(base, 0.75), k: 1 },
+    { fps: Math.min(top, 20), stable: 0.9, k: 0.85 },
+    { fps: 15, stable: 0.95, k: 0.7 },
+    { fps: 12, stable: 1, k: 0.55 },
+  ].filter((p, i, a) => i === 0 || JSON.stringify(p) !== JSON.stringify(a[i - 1]));
+  const LIMIT = STICKER_MAX - 6 * 1024;
+  let best = null, step = 0;
+  const total = passes.length * 4;
+  for (const pass of passes) {
+    const fps = pass.fps;
+    const st = { ...s, stable: pass.stable, cols: Math.max(16, Math.round(s.cols * pass.k)) };
+    const probe = new Renderer(st, source.info.width, source.info.height);
+    const ow = Math.round(st.out_width * 512 / Math.max(probe.width, probe.height));
+    const r = await makeRenderer(source, st, { out_width: ow }, win.start);
+    const p = plan(source, st, { fps, seconds: win.sec, video: true, start: win.start });
+    const sc = 512 / Math.max(r.width, r.height);
+    const w = even(r.width * sc), h = even(r.height * sc);
+    const frame = framer(w, h, { flatten: !transparent, bg: flatBg(s) });
+    const frames = [];
+    for await (const [cv, i] of pump(source, r, p, true, signal)) {
+      frames.push(await createImageBitmap(frame(cv)));
+      onProgress(Math.min(0.95, (step + (i + 1) / p.n * 1.2) / total));
     }
-    vsrc.close(); await output.finalize();
-    best = output.target.buffer;
-    onProgress(0.5 + 0.5 * (n + 1) / 6);
-    if (best.byteLength <= 256 * 1024) break;
+    const encode = async bitrate => {
+      const c = mk(w, h), ctx = c.getContext('2d');
+      const output = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() });
+      const vsrc = new CanvasSource(c, { codec: 'vp9', bitrate: Math.max(30000, Math.round(bitrate)), keyFrameInterval: 10, latencyMode: 'quality', alpha: transparent ? 'keep' : 'discard' });
+      output.addVideoTrack(vsrc, { frameRate: fps });
+      await output.start();
+      for (let i = 0; i < frames.length; i++) {
+        if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+        ctx.clearRect(0, 0, w, h); ctx.drawImage(frames[i], 0, 0);
+        await vsrc.add(i / fps, 1 / fps);
+      }
+      vsrc.close(); await output.finalize();
+      return output.target.buffer;
+    };
+    let bitrate = LIMIT * 8 / p.sec * (transparent ? 0.5 : 0.9), fit = null, lastSize = Infinity;
+    for (let tries = 0; tries < 4; tries++) {
+      step++;
+      const buf = await encode(bitrate);
+      onProgress(Math.min(0.97, step / total));
+      if (buf.byteLength <= LIMIT) {
+        if (!fit || buf.byteLength > fit.byteLength) fit = buf;
+        if (buf.byteLength > LIMIT * 0.85) break;
+        bitrate *= Math.min(1.7, LIMIT / buf.byteLength * 0.95);
+      } else {
+        // encoder is at its floor: lowering the bitrate further won't help, calm the content instead
+        if (buf.byteLength > lastSize * 0.93) break;
+        bitrate *= LIMIT / buf.byteLength * 0.85;
+      }
+      lastSize = buf.byteLength;
+    }
+    frames.forEach(f => f.close());
+    if (fit) { best = { buf: fit, fps, w, h, sec: p.sec, cols: st.cols }; break; }
   }
-  frames.forEach(f => f.close());
-  const note = best.byteLength > 256 * 1024 ? 'Over 256 KB · lower detail or length' : `${w}×${h} · ${p.sec.toFixed(1)} s · ${Math.round(best.byteLength / 1024)} KB`;
-  return [best, note];
+  if (!best?.buf) throw new Error('Too busy for a 256 KB sticker · lower Detail or use a solid background');
+  const kb = Math.round(best.buf.byteLength / 1024);
+  const meta = { w: best.w, h: best.h, fps: best.fps, sec: +best.sec.toFixed(1), kb, limitKb: 256, start: win.start, trimmed: win.trimmed };
+  return [best.buf, `${best.w}×${best.h} · ${best.fps} fps · ${meta.sec} s · ${kb} KB`, meta];
 }
 
 /* ------------------------------------------------------------------ images */
@@ -370,7 +424,7 @@ async function still(source, s, fmt, time) {
 
 /* ------------------------------------------------------------------ text-based */
 async function collect(source, s, override, pOpts, onProgress, signal, withColors = true) {
-  const r = await makeRenderer(source, s, override), p = plan(source, s, pOpts);
+  const r = await makeRenderer(source, s, override, pOpts?.start || null), p = plan(source, s, pOpts);
   const chars = [], colors = [];
   for await (const [, i] of pump(source, r, p, false, signal)) {
     chars.push(r.text());
@@ -382,34 +436,57 @@ async function collect(source, s, override, pOpts, onProgress, signal, withColor
 
 const usesColor = s => s.color_mode !== 'solid';
 
-/* .tgs: auto-fit until gzip <= 64 KB, 512x512, 60 fps, <= 3 s */
-async function tgs(source, s, onProgress, signal) {
+/* .tgs: 512x512, 60 fps timeline, <= 3 s, <= 64 KB gzip.
+   Search for the most detailed result that fits: more characters first, then smoothness.
+   Each try is measured; the next guess is scaled from the closest measurement, so a fit is
+   found in a few builds instead of walking a long ladder. */
+async function tgs(source, s, onProgress, signal, time = 0) {
   const { buildLottie, loadVectorFont, tgsBytes, TGS_MAX } = await import('./vector.js');
   const font = await loadVectorFont(s.bold);
-  const tries = [];
-  for (const sec of [Math.min(3, s.max_seconds), 2]) for (const fps of [20, 15, 12, 10]) for (const cols of [48, 40, 32, 26, 22, 18]) {
-    if (fps > Math.max(10, s.fps)) continue;
-    tries.push({ cols: Math.min(cols, s.cols), fps, sec });
+  const win = stickerWindow(source.info, time);
+  const still = !source.info.duration;
+  const color = usesColor(s);
+  const maxCols = Math.max(16, Math.min(s.cols, 72));
+  const fpsMax = still ? 10 : Math.min(30, Math.max(10, s.fps));
+  const cands = [];
+  for (const cols of [72, 64, 56, 50, 44, 40, 36, 32, 28, 24, 20, 16]) for (const fps of [30, 24, 20, 15, 12, 10]) for (const stable of [0.55, 0.85]) {
+    if (cols > maxCols || fps > fpsMax) continue;
+    cands.push({ cols, fps, stable, score: Math.log(cols) * 2.2 + Math.log(fps) * 0.9 - stable * 0.25 });
   }
-  // dedupe, order by quality (cols first, then fps)
-  const seen = new Set(), order = tries.filter(t => { const k = `${t.cols}|${t.fps}|${t.sec}`; return !seen.has(k) && seen.add(k); })
-    .sort((a, b) => (b.sec - a.sec) || (b.cols * b.fps) - (a.cols * a.fps));
-  let bytes = null, used = null, step = 0;
-  // binary-ish search: walk down quality
-  for (const t of order) {
-    step++;
-    const { chars, colors, r, p } = await collect(source, s, { cols: t.cols }, { fps: t.fps, seconds: t.sec }, null, signal, usesColor(s));
-    const anim = buildLottie(font, { chars, colors: usesColor(s) ? colors : null, solid: hexRgb(s.fg), fps: t.fps,
-      width: 512, height: 512, bg: null, outFps: 60, maxColors: 6 });
-    bytes = tgsBytes(anim); used = { ...t, rows: r.rows, sec: +(p.n / p.fps).toFixed(1) };
-    onProgress(Math.min(0.95, step / order.length * 3));
-    if (bytes.length <= TGS_MAX) break;
+  cands.sort((a, b) => b.score - a.score);
+  const LIMIT = TGS_MAX - 1024, seen = [];
+  const estimate = c => {   // size ~ cells x changes; take the closest measured point
+    let best = null, bd = Infinity;
+    for (const m of seen) {
+      const d = Math.abs(Math.log(m.cols / c.cols)) + Math.abs(Math.log(m.fps / c.fps)) * 0.6 + Math.abs(m.stable - c.stable);
+      if (d < bd) { bd = d; best = m; }
+    }
+    if (!best) return 0;
+    return best.bytes * (c.cols / best.cols) ** 1.85 * (c.fps / best.fps) ** 0.75 * (1 + (best.stable - c.stable) * 0.5);
+  };
+  let result = null, builds = 0;
+  for (const c of cands) {
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    if (seen.length && estimate(c) > LIMIT * 1.08) continue;
+    if (builds >= 9) break;
+    builds++;
+    const { chars, colors, r, p } = await collect(source, s, { cols: c.cols, stable: c.stable }, { fps: c.fps, seconds: win.sec, start: win.start }, null, signal, color);
+    let anim = null, bytes = null;
+    for (const maxColors of color ? [14, 10, 7] : [1]) {
+      anim = buildLottie(font, { chars, colors: color ? colors : null, solid: hexRgb(s.fg), fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors });
+      bytes = tgsBytes(anim);
+      if (bytes.length <= LIMIT) break;
+    }
+    seen.push({ ...c, bytes: bytes.length });
+    onProgress(Math.min(0.95, builds / 6));
+    if (bytes.length <= LIMIT) { result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1) }; break; }
+    if (!result || bytes.length < result.bytes.length) result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), over: true };
     await tick();
   }
-  const kb = Math.round(bytes.length / 1024);
-  const note = bytes.length > TGS_MAX ? `${kb} KB · too busy for a sticker, try Outline or fewer characters`
-    : `${used.cols}×${used.rows} · ${used.fps} fps · ${used.sec} s · ${kb} KB`;
-  return [bytes, note];
+  const { bytes, c } = result, kb = Math.round(bytes.length / 1024);
+  if (result.over && bytes.length > TGS_MAX) throw new Error(`Too busy for a 64 KB sticker (${kb} KB) · try Outline mode or fewer characters`);
+  const meta = { cols: c.cols, rows: result.rows, fps: c.fps, sec: result.sec, kb, limitKb: 64, start: win.start, trimmed: win.trimmed, lottie: result.anim };
+  return [bytes, `${c.cols}×${result.rows} · ${c.fps} fps · ${result.sec} s · ${kb} KB`, meta];
 }
 
 async function lottie(fmt, source, s, onProgress, signal) {

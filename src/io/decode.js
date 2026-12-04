@@ -74,9 +74,9 @@ async function lottieSource(text) {
   return {
     info: { kind: 'lottie', width: data.w, height: data.h, fps: fr, duration: total / fr, alpha: true, audio: false },
     async frameAt(t) { return draw(Math.round(t * fr)); },
-    async *frames(fps, maxSec) {
-      const n = Math.max(1, Math.round(Math.min(total / fr, maxSec) * fps));
-      for (let i = 0; i < n; i++) yield draw(Math.round(i / fps * fr));
+    async *frames(fps, maxSec, start = 0) {
+      const n = Math.max(1, Math.round(Math.min(total / fr - start, maxSec) * fps));
+      for (let i = 0; i < n; i++) yield draw(Math.round((start + i / fps) * fr));
     },
     close() { anim.destroy(); box.remove(); },
   };
@@ -105,7 +105,7 @@ async function animatedImageSource(file, type) {
       return {
         info: { kind: 'animated', width: w, height: h, fps: count / t, duration: t, alpha: true, audio: false },
         frameAt: s => draw(idxAt(s)),
-        async *frames(fps, maxSec) { const n = Math.max(1, Math.round(Math.min(t, maxSec) * fps)); for (let i = 0; i < n; i++) yield await draw(idxAt(i / fps)); },
+        async *frames(fps, maxSec, start = 0) { const n = Math.max(1, Math.round(Math.min(t - start, maxSec) * fps)); for (let i = 0; i < n; i++) yield await draw(idxAt(start + i / fps)); },
         close() { dec.close(); },
       };
     } catch (e) { if (e) console.warn('ImageDecoder failed', e); }
@@ -136,7 +136,7 @@ async function gifSource(file) {
   return {
     info: { kind: 'animated', width: w, height: h, fps: frames.length / t, duration: t, alpha: true, audio: false },
     async frameAt(s) { return bitmaps[idxAt(s)]; },
-    async *frames(fps, maxSec) { const n = Math.max(1, Math.round(Math.min(t, maxSec) * fps)); for (let i = 0; i < n; i++) yield bitmaps[idxAt(i / fps)]; },
+    async *frames(fps, maxSec, start = 0) { const n = Math.max(1, Math.round(Math.min(t - start, maxSec) * fps)); for (let i = 0; i < n; i++) yield bitmaps[idxAt(start + i / fps)]; },
     close() { bitmaps.forEach(b => b.close()); },
   };
 }
@@ -171,9 +171,9 @@ async function mediabunnySource(file) {
             audio: !!at && (await at.canDecode().catch(() => false)) },
     audioTrack: at, input,
     async frameAt(t) { const c = await sink.getCanvas(Math.min(t, last)); if (!c) throw new Error('No frame'); return c.canvas; },
-    async *frames(f, maxSec) {
-      const n = Math.max(1, Math.round(Math.min(duration, maxSec) * f));
-      const ts = Array.from({ length: n }, (_, i) => Math.min(i / f, last));
+    async *frames(f, maxSec, start = 0) {
+      const n = Math.max(1, Math.round(Math.min(duration - start, maxSec) * f));
+      const ts = Array.from({ length: n }, (_, i) => Math.min(start + i / f, last));
       for await (const c of sink.canvasesAtTimestamps(ts)) if (c) yield c.canvas;
     },
     close() { input.dispose?.(); },
@@ -191,7 +191,7 @@ async function videoElementSource(file) {
   return {
     info: { kind: 'video', width: v.videoWidth, height: v.videoHeight, fps: 25, duration: v.duration || 0, alpha: false, audio: false },
     frameAt: grab,
-    async *frames(f, maxSec) { const n = Math.max(1, Math.round(Math.min(v.duration, maxSec) * f)); for (let i = 0; i < n; i++) yield await grab(i / f); },
+    async *frames(f, maxSec, start = 0) { const n = Math.max(1, Math.round(Math.min(v.duration - start, maxSec) * f)); for (let i = 0; i < n; i++) yield await grab(start + i / f); },
     close() { URL.revokeObjectURL(v.src); },
   };
 }

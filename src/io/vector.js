@@ -64,23 +64,51 @@ const layer = (ind, shapes, ip, op) => ({
   ao: 0, shapes, ip, op, st: 0, bm: 0,
 });
 
-/** Reduce per-cell colours to a small palette. colors: Float32Array[] (n*3 each). */
-function quantize(colors, max) {
-  const counts = new Map();
-  for (const c of colors) for (let i = 0; i < c.length; i += 3) {
-    const k = [0, 1, 2].map(j => Math.round(c[i + j] * 7)).join(',');
-    counts.set(k, (counts.get(k) || 0) + 1);
+/** Reduce per-cell colours to a small palette that represents the *visible* characters.
+ *  k-means (farthest-point seeded) over glyph cells only, so each part of the sticker keeps
+ *  its own colour; mapping is sticky over time so colours don't flicker (fewer runs, smaller file). */
+function quantize(colors, visible, max) {
+  const pts = [];
+  colors.forEach((c, f) => {
+    const vis = visible[f];
+    for (let i = 0; i < vis.length; i++) if (vis[i]) pts.push(c[i * 3], c[i * 3 + 1], c[i * 3 + 2]);
+  });
+  const N = pts.length / 3;
+  if (!N) return { idx: colors.map(c => new Uint8Array(c.length / 3)), pal: [[1, 1, 1]] };
+  const stride = Math.max(1, Math.floor(N / 24000));
+  const S = []; for (let i = 0; i < N; i += stride) S.push([pts[i * 3], pts[i * 3 + 1], pts[i * 3 + 2]]);
+  const d2 = (a, b) => { const dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2]; return dr * dr * 0.3 + dg * dg * 0.59 + db * db * 0.11 + (dr - dg) ** 2 * 0.15 + (dg - db) ** 2 * 0.15; };
+  // seed: mean, then farthest points
+  const mean = [0, 1, 2].map(j => S.reduce((a, p) => a + p[j], 0) / S.length);
+  let pal = [mean];
+  const dist = S.map(p => d2(p, mean));
+  while (pal.length < max) {
+    let bi = -1, bd = 0.0016;
+    for (let i = 0; i < S.length; i++) if (dist[i] > bd) { bd = dist[i]; bi = i; }
+    if (bi < 0) break;
+    pal.push(S[bi].slice());
+    for (let i = 0; i < S.length; i++) dist[i] = Math.min(dist[i], d2(S[i], S[bi]));
   }
-  const pal = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, max).map(([k]) => k.split(',').map(v => v / 7));
+  const assign = new Int32Array(S.length);
+  for (let it = 0; it < 10; it++) {
+    const sum = pal.map(() => [0, 0, 0, 0]);
+    for (let i = 0; i < S.length; i++) {
+      let b = 0, bd = Infinity;
+      for (let k = 0; k < pal.length; k++) { const d = d2(S[i], pal[k]); if (d < bd) { bd = d; b = k; } }
+      assign[i] = b; const sm = sum[b]; sm[0] += S[i][0]; sm[1] += S[i][1]; sm[2] += S[i][2]; sm[3]++;
+    }
+    pal = pal.map((p, k) => (sum[k][3] ? [sum[k][0] / sum[k][3], sum[k][1] / sum[k][3], sum[k][2] / sum[k][3]] : p));
+  }
+  const n = colors[0].length / 3, prev = new Int16Array(n).fill(-1);
   const idx = colors.map(c => {
-    const out = new Uint8Array(c.length / 3);
-    for (let i = 0; i < out.length; i++) {
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const px = [c[i * 3], c[i * 3 + 1], c[i * 3 + 2]];
       let best = 0, bd = Infinity;
-      for (let p = 0; p < pal.length; p++) {
-        const d = (c[i * 3] - pal[p][0]) ** 2 + (c[i * 3 + 1] - pal[p][1]) ** 2 + (c[i * 3 + 2] - pal[p][2]) ** 2;
-        if (d < bd) { bd = d; best = p; }
-      }
-      out[i] = best;
+      for (let k = 0; k < pal.length; k++) { const d = d2(px, pal[k]); if (d < bd) { bd = d; best = k; } }
+      const pv = prev[i];
+      if (pv >= 0 && pv !== best && d2(px, pal[pv]) < bd * 1.6 + 0.002) best = pv;
+      out[i] = best; prev[i] = best;
     }
     return out;
   });
@@ -99,8 +127,9 @@ export function buildLottie(font, { chars, colors, solid, fps, width, height, bg
   cellW *= scale; cellH = glyphShapes(font, 'M', cellW, cache).cellH;
   const ox = (width - cellW * C) / 2, oy = (height - cellH * R) / 2;
 
-  const q = colors ? quantize(colors, maxColors) : { idx: chars.map(() => new Uint8Array(R * C)), pal: [solid] };
   const grid = chars.map(rows => rows.map(r => [...r]));
+  const visible = grid.map(rows => { const v = new Uint8Array(R * C); rows.forEach((row, r) => row.forEach((ch, c) => { v[r * C + c] = ch !== ' ' && ch !== '⠀' ? 1 : 0; })); return v; });
+  const q = colors ? quantize(colors, visible, maxColors) : { idx: chars.map(() => new Uint8Array(R * C)), pal: [solid] };
   const key = (f, r, c) => { const ch = grid[f][r][c]; return ch === ' ' || ch === '⠀' ? '' : ch + '|' + q.idx[f][r * C + c]; };
 
   const ticks = outFps / fps, total = Math.round(n * ticks);

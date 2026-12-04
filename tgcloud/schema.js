@@ -34,3 +34,29 @@ export const sources = table('sources', {
   size:    integer('size'),
   created: integer('created_at').default(sql`(unixepoch())`),
 });
+
+// One row per finished upload, so a retried "deliver" never posts twice and limits are per user.
+export const deliveries = table('deliveries', {
+  key:     text('key').primaryKey(),               // `${user}:${uploadId}`
+  userId:  integer('user_id').notNull(),
+  fmt:     text('fmt'),
+  size:    integer('size'),
+  status:  text('status').notNull(),              // sending · sent · failed
+  created: integer('created_at').default(sql`(unixepoch())`),
+}, (t) => ({
+  userIdx: index('idx_deliveries_user').on(t.userId, t.created),
+}));
+
+// Errors the Mini App hit (so failures can be fixed, not guessed).
+export const errors = table('errors', {
+  id:       integer('id').primaryKey({ autoIncrement: true }),
+  userId:   integer('user_id'),
+  where:    text('where_'),
+  code:     text('code'),
+  message:  text('message'),
+  platform: text('platform'),
+  ua:       text('ua'),
+  created:  integer('created_at').default(sql`(unixepoch())`),
+}, (t) => ({
+  ageIdx: index('idx_errors_age').on(t.created),
+}));

@@ -2,7 +2,7 @@
 import { EndpointError } from 'sdk';
 import { decode } from '../lib/b64.js';
 import { put, sweep, MAX_CHUNK } from '../lib/files.js';
-import { MAX_BYTES } from '../lib/config.js';
+import { checkUpload } from '../lib/limits.js';
 
 export default async function (input, ctx) {
   const u = ctx.initData?.user;
@@ -13,7 +13,8 @@ export default async function (input, ctx) {
     throw new EndpointError('Bad chunk', { code: 'BAD_CHUNK' });
   const bytes = decode(data || '');
   if (!bytes.length || bytes.length > MAX_CHUNK) throw new EndpointError('Bad chunk size', { code: 'BAD_SIZE' });
-  if (i === 0) await sweep();
-  await put(`${u.id}:${id}`, i, bytes);
+  const key = `${u.id}:${id}`;
+  if (i === 0) { await sweep(); await checkUpload(u.id, key); }
+  await put(key, i, bytes);
   return { ok: true, i };
 }

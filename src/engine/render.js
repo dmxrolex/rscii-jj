@@ -175,6 +175,11 @@ export class Renderer {
     const n = this.cols * this.rows;
     this.idx = new Int32Array(n); this.eidx = new Int8Array(n); this.empty = new Uint8Array(n);
     this.col = new Float32Array(n * 3);
+    // temporal stability: keep a cell's glyph / colour unless the change is clearly visible.
+    // Kills ASCII "boiling", looks calmer and makes stickers & videos far smaller.
+    this.stable = Math.max(0, Math.min(1, s.stable ?? 0.35));
+    this.pIdx = new Int32Array(n).fill(-1); this.pE = new Int8Array(n).fill(-1);
+    this.pEmpty = new Uint8Array(n); this.pCol = new Float32Array(n * 3); this.hasPrev = false;
   }
 
   tone(l) {
@@ -186,7 +191,10 @@ export class Renderer {
   }
 
   /** Auto-levels + edge threshold from one representative frame (no flicker). */
+  resetStability() { this.hasPrev = false; }
+
   calibrate(src) {
+    this.hasPrev = false;
     const sm = sample(src, Math.min(256, this.cols * 3), Math.min(256, this.rows * 3));
     const hist = new Uint32Array(256); let n = 0;
     for (let i = 0; i < sm.a.length; i++) if (sm.a[i] > 0.5) { hist[Math.min(255, luma(sm.r[i], sm.g[i], sm.b[i]) * 255 | 0)]++; n++; }
@@ -248,7 +256,8 @@ export class Renderer {
         order.forEach(([x, y], bit) => {
           const X = c * sx + x, Y = r * sy + y, i = Y * W + X;
           const l = this.tone(luma(sub.r[i], sub.g[i], sub.b[i])) * (sub.a[i] > 0.4 ? 1 : 0);
-          const th = s.dither ? 0.15 + BAYER[(Y & 3) * 4 + (X & 3)] * 0.7 : 0.5;
+          let th = s.dither ? 0.15 + BAYER[(Y & 3) * 4 + (X & 3)] * 0.7 : 0.5;
+          if (this.hasPrev) th += (this.pIdx[r * C + c] >> bit & 1 ? -1 : 1) * 0.07 * this.stable;
           if (l > th) code |= 1 << bit;
         });
         idx[r * C + c] = code;
@@ -269,14 +278,24 @@ export class Renderer {
             let d = 0; for (let k = 0; k < 6; k++) { const e = v[k] - G[g * 6 + k]; d += e * e; }
             if (d < bd) { bd = d; best = g; }
           }
+          const pg = this.hasPrev ? this.pIdx[r * C + c] : -1;
+          if (pg >= 0 && pg !== best) {
+            let d = 0; for (let k = 0; k < 6; k++) { const e = v[k] - G[pg * 6 + k]; d += e * e; }
+            if (d <= bd + 0.06 * this.stable + bd * 0.5 * this.stable) best = pg;
+          }
           idx[r * C + c] = best;
         }
       } else {
         const N = gs.n;
-        for (let i = 0; i < n; i++) idx[i] = Math.min(N - 1, Math.max(0, Math.round(cl[i] * (N - 1))));
+        const keep = 0.5 + 0.45 * this.stable;
+        for (let i = 0; i < n; i++) {
+          const lv = cl[i] * (N - 1), pg = this.hasPrev ? this.pIdx[i] : -1;
+          idx[i] = pg >= 0 && Math.abs(lv - pg) < keep ? pg : Math.min(N - 1, Math.max(0, Math.round(lv)));
+        }
       }
       for (let i = 0; i < n; i++) {
-        if (hasA ? cell.a[i] < 0.35 : (s.remove_bg && !s.invert && cl[i] < 0.06)) { empty[i] = 1; idx[i] = this.space; }
+        const was = this.hasPrev && this.pEmpty[i], h = this.stable * (was ? 0.08 : -0.08);
+        if (hasA ? cell.a[i] < 0.35 + h : (s.remove_bg && !s.invert && cl[i] < 0.06 + h * 0.4)) { empty[i] = 1; idx[i] = this.space; }
       }
       if (s.mode === 'edges') {
         const { mag, bin, W } = this.edgeField(src);
@@ -288,12 +307,15 @@ export class Renderer {
             if (mag[i] > this.edgeThr) votes[bin[i]]++;
           }
           let b = 0; for (let k = 1; k < 4; k++) if (votes[k] > votes[b]) b = k;
-          if (votes[b] >= 4) this.eidx[r * C + c] = b;
+          const pe = this.hasPrev ? this.pE[r * C + c] : -1;
+          if (pe >= 0 && votes[pe] >= 3 && votes[pe] >= votes[b] - Math.round(3 * this.stable)) b = pe;
+          if (votes[b] >= (pe === b ? 3 : 4)) this.eidx[r * C + c] = b;
         }
       }
     }
 
     this.colors(cell, cl, t);
+    this.pIdx.set(idx); this.pE.set(this.eidx); this.pEmpty.set(empty); this.pCol.set(this.col); this.hasPrev = true;
     if (!raster) return null;
     this.raster();
     this.finish();
@@ -320,6 +342,10 @@ export class Renderer {
           [r, g, b] = hsv(((x / C) * 0.8 + (y / R) * 0.4 + t * 0.02) % 1, 0.85, 1); break;
         }
         default: [r, g, b] = this.fg;
+      }
+      if (this.hasPrev && this.stable > 0) {
+        const pr = this.pCol[i * 3], pg = this.pCol[i * 3 + 1], pb = this.pCol[i * 3 + 2];
+        if (Math.abs(r - pr) + Math.abs(g - pg) + Math.abs(b - pb) < 0.16 * this.stable) { r = pr; g = pg; b = pb; }
       }
       col[i * 3] = r; col[i * 3 + 1] = g; col[i * 3 + 2] = b;
     }

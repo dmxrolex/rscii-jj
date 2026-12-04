@@ -32,7 +32,7 @@ export const DEFAULTS = {
   mode: 'shape', charset: CHARSETS.all[1], cols: 72, color_mode: 'solid',
   fg: '#00ff41', fg2: '#00e5ff', bg: '#000000', invert: false, glow: 0.6, scanlines: false,
   contrast: 1.0, brightness: 0.0, edge_sensitivity: 0.5, remove_bg: true, fps: 24, max_seconds: 12,
-  dither: true, bold: false, out_width: 960,
+  dither: true, bold: false, out_width: 960, stable: 0.35,
 };
 
 const P = (label, s) => [label, s];
@@ -67,6 +67,7 @@ export function clean(s) {
   o.brightness = c(o.brightness, -0.8, 0.8, 0);
   o.edge_sensitivity = c(o.edge_sensitivity, 0, 1, 0.5);
   o.max_seconds = c(o.max_seconds, 1, 60, 12);
+  o.stable = c(o.stable, 0, 1, 0.35);
   if (!MODES.includes(o.mode)) o.mode = 'shape';
   if (!COLOR_MODES.includes(o.color_mode)) o.color_mode = 'solid';
   for (const k of ['fg', 'fg2', 'bg']) if (!(k === 'bg' && o[k] === 'transparent') && !/^#[0-9a-f]{6}$/i.test(o[k])) o[k] = DEFAULTS[k];

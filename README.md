@@ -29,7 +29,18 @@ encoded over time, and runs that share a time span share one layer. If the file 
 exporter steps down detail, fps and then length, and shows what it used.
 
 ### Video sticker
-VP9 WebM with alpha, longest side 512 px, ≤ 3 s, ≤ 30 fps, no audio, ≤ 256 KB (bitrate search).
+VP9 WebM, longest side 512 px, ≤ 3 s, ≤ 30 fps, no audio, ≤ 256 KB. The exporter searches bitrate first; when
+the encoder can't go lower (busy text hits VP9's floor) it calms the content instead: steadier glyphs, then
+lower fps, then slightly fewer columns, so it always fits.
+
+### Stickers from long clips
+Telegram stickers are at most 3 s. For a longer clip the export uses **the 3 s starting at the timeline
+position**, and the export sheet says so ("3 s from 0:04") before you render.
+
+### Preview → Send
+**Preview** renders the exact file and plays it (TGS/Lottie through lottie-web) with its real size, grid and
+fps. **Send to chat** renders, uploads and delivers in one go with live progress. Delivery is idempotent,
+rate-limited per user, and errors are reported to the `errors` table.
 
 ## Engine (`src/engine`)
 * **Smart**: 6-D shape-vector glyph matching · **Tone**: brightness ramp sorted by ink coverage
@@ -64,7 +75,7 @@ everywhere.
 src/engine/   render.js (glyph atlas, shape vectors, edges, braille, colour, glow) · settings.js
 src/io/       decode.js (mediabunny, ImageDecoder, gifuct, lottie-web) · encode.js (all exports) · vector.js (Lottie/TGS)
 src/main.js   UI · src/tg.js Telegram glue · src/ui/ CSS + Lucide icons
-tgcloud/      schema.js · handlers/ (message, callback_query) · endpoints/ (me, saveSettings, putChunk, deliver, getSource)
+tgcloud/      schema.js · handlers/ (message, callback_query) · endpoints/ (me, saveSettings, putChunk, deliver, getSource, askFile, logError)
 ```
 Fonts: DejaVu Sans Mono (`public/fonts/DejaVu-LICENSE.txt`). Icons: Lucide (ISC). Libraries:
 mediabunny (MPL-2.0), lottie-web (MIT), fflate, opentype.js, gifenc, gifuct-js (MIT).

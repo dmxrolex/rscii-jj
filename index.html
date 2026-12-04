@@ -21,21 +21,20 @@
       <p class="muted">Any animation → living text</p>
     </div>
     <div class="start-actions">
-      <button class="btn primary big press" id="pick"><i data-i="upload"></i><span>Upload</span></button>
-      <button class="btn tonal big press" id="sample"><i data-i="sparkles"></i><span>Try sample</span></button>
+      <button class="btn primary big press" id="pick"><i data-i="upload"></i><span>Open</span></button>
     </div>
-    <input type="file" id="file" hidden
-      accept="video/*,image/*,.tgs,.json,.lottie,.webm,.gif,.webp,.apng,.mov,.mkv,.avi">
+    <input type="file" id="file" hidden>
   </section>
 
   <!-- ============ EDITOR ============ -->
   <section id="editor" class="screen" hidden>
     <header class="topbar">
-      <button class="icon-btn press" id="close" aria-label="New file"><i data-i="x"></i></button>
+      <button class="icon-btn press" id="close" aria-label="Close file"><i data-i="x"></i></button>
       <div class="title-pill" id="fname">file</div>
       <div class="row gap6">
         <button class="icon-btn press" id="undo" aria-label="Undo" disabled><i data-i="undo-2"></i></button>
         <button class="icon-btn press" id="redo" aria-label="Redo" disabled><i data-i="redo-2"></i></button>
+        <button class="btn primary press export-top" id="exportBtn"><i data-i="tg"></i><span>Export</span></button>
       </div>
     </header>
 
@@ -45,38 +44,43 @@
           <canvas id="pv" aria-label="Preview"></canvas>
           <canvas id="orig" hidden></canvas>
           <div class="stage-badge" id="busy" hidden><span class="spinner"></span></div>
-          <button class="stage-btn left press" id="play" aria-label="Play"><i data-i="play"></i></button>
+          <div class="cachebar" id="cachebar" hidden><span></span></div>
           <button class="stage-btn press" id="compare" aria-label="Hold to compare"><i data-i="eye"></i></button>
         </div>
-        <div class="scrub" id="scrubRow">
-          <i data-i="timer" class="muted"></i>
-          <input type="range" id="scrub" min="0" max="1" step="0.01" value="0.5" aria-label="Preview time">
+        <div class="transport" id="scrubRow">
+          <button class="play-btn press" id="play" aria-label="Play"><i data-i="play"></i></button>
+          <input type="range" id="scrub" min="0" max="1" step="0.001" value="0" aria-label="Preview time">
+          <span class="tc" id="tc">0:00</span>
         </div>
+        <div class="quick" id="quick"></div>
       </div>
 
       <aside class="side">
+        <div class="panel" id="panel"></div>
         <nav class="dock" id="dock" role="tablist">
           <span class="dock-thumb" id="dockThumb"></span>
           <button class="dock-btn press" data-tab="style" role="tab"><i data-i="wand-sparkles"></i><b>Style</b></button>
           <button class="dock-btn press" data-tab="mode" role="tab"><i data-i="shapes"></i><b>Mode</b></button>
           <button class="dock-btn press" data-tab="chars" role="tab"><i data-i="type"></i><b>Chars</b></button>
           <button class="dock-btn press" data-tab="color" role="tab"><i data-i="palette"></i><b>Color</b></button>
-          <button class="dock-btn press" data-tab="bg" role="tab"><i data-i="paint-bucket"></i><b>Back</b></button>
           <button class="dock-btn press" data-tab="tune" role="tab"><i data-i="sliders-horizontal"></i><b>Tune</b></button>
         </nav>
-        <div class="panel" id="panel"></div>
-        <div class="export-bar">
-          <button class="btn primary big press wide" id="exportBtn"><i data-i="download"></i><span>Export</span></button>
-        </div>
       </aside>
     </div>
   </section>
 
-  <!-- ============ EXPORT SHEET ============ -->
+  <!-- ============ SHEET ============ -->
   <div class="scrim" id="scrim" hidden></div>
   <div class="sheet" id="sheet" hidden role="dialog" aria-modal="true" aria-label="Export">
     <div class="grabber" id="grabber"><span></span></div>
     <div class="sheet-body" id="sheetBody"></div>
+  </div>
+
+  <!-- ============ LOADER ============ -->
+  <div class="loader" id="loader" hidden>
+    <pre class="ascii-spin" id="spin"></pre>
+    <b id="loaderText">Opening…</b>
+    <div class="lbar"><span id="loaderBar"></span></div>
   </div>
 
   <div class="drop" id="drop" hidden><div><i data-i="upload"></i><b>Drop</b></div></div>
