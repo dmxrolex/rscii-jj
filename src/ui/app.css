@@ -423,3 +423,15 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
 .fan-note .arrow { font: 700 26px var(--mono); color: #2aabee; animation: bob 1s ease-in-out infinite; }
 @keyframes bob { 50% { transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .orb, .fan-note .arrow, .fan-note .bub.big i[data-i] { animation: none; } }
+
+/* home: what you can open */
+.formats { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 360px; margin-top: -4px; }
+.fmt { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px 0 10px; border-radius: 999px;
+  font: 600 11.5px/1 var(--mono); letter-spacing: .04em; color: var(--text);
+  background: color-mix(in srgb, var(--c) 10%, var(--glass)); border: 1px solid color-mix(in srgb, var(--c) 30%, var(--glass-line));
+  box-shadow: inset 0 1px 0 var(--glass-hi);
+  opacity: 0; transform: translateY(8px); animation: fmtIn .6s var(--spring) forwards; animation-delay: calc(.25s + var(--i) * 90ms); }
+.fmt i[data-i] { width: 15px; height: 15px; color: var(--c); }
+:root.light .fmt { color: #3a3a3c; }
+@keyframes fmtIn { to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .fmt { animation: none; opacity: 1; transform: none; } }
