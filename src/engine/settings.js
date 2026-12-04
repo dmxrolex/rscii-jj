@@ -31,7 +31,7 @@ export const BACKGROUNDS = [
 export const DEFAULTS = {
   mode: 'shape', charset: CHARSETS.all[1], cols: 72, color_mode: 'solid',
   fg: '#00ff41', fg2: '#00e5ff', bg: '#000000', invert: false, glow: 0.6, scanlines: false,
-  contrast: 1.0, brightness: 0.0, edge_sensitivity: 0.5, remove_bg: true, fps: 15, max_seconds: 12,
+  contrast: 1.0, brightness: 0.0, edge_sensitivity: 0.5, remove_bg: true, fps: 24, max_seconds: 12,
   dither: true, bold: false, out_width: 960,
 };
 

@@ -296,3 +296,6 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
 #start { position: relative; }
 .btn.danger { background: var(--surface-2); color: var(--danger); }
 .sheet .sec-h { margin-top: 4px; }
+.sheet .tiles.picker { grid-template-columns: repeat(3, 1fr); }
+.sheet .tiles.picker .tile { min-height: 104px; font-size: 14px; color: var(--text); }
+.sheet .tiles.picker .tile i[data-i] { width: 30px; height: 30px; color: var(--accent); }

@@ -49,8 +49,9 @@ document.addEventListener('pointerup', e => {
 });
 
 /* ============================================================ state */
-const LS = 'ascii.settings.v2';
+const LS = 'ascii.settings.v3';
 const S = {
+  scrubbing: false,
   src: null, name: '', settings: null, preset: localStorage.getItem('ascii.preset') || 'matrix',
   at: 0.5, tab: 'style', hist: [], fut: [], fmt: localStorage.getItem('ascii.fmt') || 'mp4', sound: true,
   job: null, result: null, playing: false, avail: new Set(), frame: null, r: null, rkey: '',
@@ -117,6 +118,7 @@ async function showEditor() {
   S.at = still ? 0 : Math.min(0.5, 1 / Math.max(1, S.src.info.duration)); $('#scrub').value = S.at; paintRange($('#scrub'));
   S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
   syncStage(); syncUndo(); selectTab(S.tab, true); requestPreview();
+  buildFrameCache().then(() => { if (!S.playing) requestPreview(); });
   S.avail = await available(S.src.info);
   T.back.show(true);
 }
@@ -139,33 +141,72 @@ async function openFile(file, label) {
 /* ============================================================ stage & preview */
 const dur = () => S.src?.info.duration || 0;
 const clipSec = () => Math.min(dur(), S.settings.max_seconds) || 0;
+
+/* Preview frame cache: the clip decoded once, in order, at a small size. Scrubbing and playback
+   then read bitmaps instead of seeking the decoder (a seek decodes from the previous keyframe). */
+const FC = { id: 0, fps: 24, frames: [], n: 0 };
+async function buildFrameCache() {
+  const id = ++FC.id, src = S.src, info = src.info;
+  FC.frames.forEach(f => f?.close?.()); FC.frames = []; FC.n = 0;
+  if (!info.duration) return;
+  const fps = Math.min(24, Math.max(8, Math.round(info.fps || 24)));
+  const sec = Math.min(info.duration, 30), n = Math.max(1, Math.round(sec * fps));
+  // ~110 MB budget, never wider than 560 px
+  const px = Math.min(560 * 560 * info.height / info.width, 110e6 / 4 / n);
+  const k = Math.min(1, Math.sqrt(px / (info.width * info.height)), 560 / info.width);
+  const w = Math.max(2, Math.round(info.width * k)), h = Math.max(2, Math.round(info.height * k));
+  Object.assign(FC, { fps, n, w, h });
+  let i = 0;
+  try {
+    for await (const f of src.frames(fps, sec)) {
+      if (id !== FC.id) return;
+      FC.frames[i++] = await createImageBitmap(f, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' });
+      if (i % 6 === 0) await sleep(0);           // keep the UI responsive while filling
+      if (i >= n) break;
+    }
+  } catch (e) { console.warn('frame cache stopped', e); }
+}
+const cachedAt = t => FC.frames[Math.min(FC.n - 1, Math.round(t * FC.fps))] || null;
+async function frameFor(t) {
+  const c = cachedAt(t);
+  if (c) return { t, bmp: c, shared: true };
+  const f = await S.src.frameAt(t);
+  return { t, bmp: await createImageBitmap(f), shared: false };
+}
+
 let pvBusy = false, pvAgain = false, pvTimer;
 function requestPreview() { cancelAnimationFrame(pvTimer); pvTimer = requestAnimationFrame(doPreview); }
 async function doPreview() {
   if (!S.src || S.playing) return;
   if (pvBusy) { pvAgain = true; return; }
   pvBusy = true;
-  const slow = setTimeout(() => { $('#busy').hidden = false; $('#pv').classList.add('dim'); }, 120);
+  const slow = setTimeout(() => { $('#busy').hidden = false; $('#pv').classList.add('dim'); }, 160);
   try {
     do {
       pvAgain = false;
       const t = S.at * dur();
-      if (!S.frame || S.frame.t !== t) {
-        const f = await S.src.frameAt(t);
-        S.frame?.bmp?.close?.();
-        S.frame = { t, bmp: await createImageBitmap(f) };
-        S.thumbs = {};
+      if (!S.frame || S.frame.t !== t || (!S.frame.shared && cachedAt(t))) {
+        const next = await frameFor(t);
+        if (S.frame && !S.frame.shared) S.frame.bmp.close?.();
+        S.frame = next;
       }
       draw(renderer(S.frame.bmp).render(S.frame.bmp, t * S.settings.fps));
-      if (S.tab === 'style') loadThumbs();
+      if (S.tab === 'style' && !S.scrubbing) loadThumbs();
     } while (pvAgain);
   } catch (e) { fail(e); }
   finally { clearTimeout(slow); pvBusy = false; $('#busy').hidden = true; $('#pv').classList.remove('dim'); }
 }
+/* Preview at the size it is shown (sharp but cheap); exports use full size. */
+function previewWidth() {
+  const st = $('#stage'), dpr = Math.min(2, devicePixelRatio || 1);
+  const w = Math.max(360, Math.min(960, (st.clientWidth || 360) * dpr));
+  // while moving (play / scrub) render lighter so it keeps up on slower phones
+  return Math.round(S.playing || S.scrubbing ? Math.max(300, w * 0.55) : w);
+}
 function renderer(frame) {
-  const key = JSON.stringify(S.settings);
+  const ow = previewWidth(), key = JSON.stringify(S.settings) + ow;
   if (!S.r || S.rkey !== key) {
-    S.r = new Renderer(S.settings, S.src.info.width, S.src.info.height);
+    S.r = new Renderer({ ...S.settings, out_width: ow }, S.src.info.width, S.src.info.height);
     S.r.calibrate(frame); S.rkey = key;
   }
   return S.r;
@@ -176,27 +217,34 @@ function draw(out) {
   const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(out, 0, 0);
 }
 
-async function playLoop() {
-  const fps = S.settings.fps, sec = clipSec() || 3;
-  let i = Math.round(S.at * dur() * fps);
-  while (S.playing) {
-    const t0 = performance.now();
-    if (i >= sec * fps) i = 0;
-    const t = dur() ? i / fps : 0;
+/* Playback follows the clock (drops frames instead of slowing down). */
+function playLoop() {
+  const fps = () => S.settings.fps, sec = () => clipSec() || 3;
+  let start = performance.now() - S.at * dur() * 1000, last = -1, busy = false;
+  const tick = async now => {
+    if (!S.playing) return;
+    requestAnimationFrame(tick);
+    if (busy) return;
+    let t = (now - start) / 1000;
+    if (t >= sec()) { start = now; t = 0; }
+    const i = Math.floor(t * fps());
+    if (i === last) return;
+    last = i; busy = true;
     try {
-      const f = await S.src.frameAt(t);
-      draw(renderer(f).render(f, i));
-    } catch (e) { fail(e); break; }
-    if (dur()) { S.at = t / dur(); $('#scrub').value = S.at; paintRange($('#scrub')); }
-    i++;
-    await sleep(Math.max(0, 1000 / S.settings.fps - (performance.now() - t0)));
-  }
+      const ft = dur() ? i / fps() : 0;
+      const bmp = cachedAt(ft) || await S.src.frameAt(ft);
+      draw(renderer(bmp).render(bmp, i));
+      if (dur()) { S.at = ft / dur(); $('#scrub').value = S.at; paintRange($('#scrub')); }
+    } catch (e) { fail(e); S.playing = false; }
+    busy = false;
+  };
+  requestAnimationFrame(tick);
 }
 function togglePlay() {
   S.playing = !S.playing; haptic.tap();
   const b = $('#play'); b.classList.toggle('on', S.playing);
   b.innerHTML = ic(S.playing ? 'pause' : 'play'); hydrate(b);
-  if (S.playing) playLoop(); else { S.frame = null; requestPreview(); }
+  if (S.playing) playLoop(); else requestPreview();
 }
 function stopPlay() { if (S.playing) togglePlay(); }
 
@@ -323,7 +371,7 @@ async function loadThumbs() {
     const k = img.dataset.thumb;
     if (!S.thumbs[k]) {
       await sleep(0);
-      if (run !== thumbRun || S.tab !== 'style') return;
+      if (run !== thumbRun || S.tab !== 'style' || S.frame?.bmp !== bmp) return;
       const st = clean({ ...applyPreset(k, S.settings), cols: 44, out_width: 300 });
       const r = new Renderer(st, S.src.info.width, S.src.info.height);
       r.calibrate(bmp);
@@ -449,6 +497,9 @@ $('#sheetBody').addEventListener('click', e => {
   else if (x === 'dl') download();
   else if (x === 'share') share();
   else if (x === 'send') sendToChat(t);
+  else if (x === 'gallery') { closeSheet(); pickFile('image/*,video/*'); }
+  else if (x === 'files') { closeSheet(); pickFile(''); }
+  else if (x === 'chat') fromChat();
 });
 
 $('#exportBtn').onclick = async () => {
@@ -505,7 +556,8 @@ function sheetResult() {
   else if (j.fmt === 'm4a') media = `<div class="file-ico">${ic(icon)}<audio src="${j.url}" controls></audio></div>`;
   else media = `<div class="file-ico">${ic(icon)}<span>${esc(j.name)}</span></div>`;
   const canSend = inTG && !!tg.Serverless;
-  const canShare = !inTG && navigator.canShare?.({ files: [new File([j.blob], j.name, { type: j.blob.type })] });
+  const canShare = false;
+  const desktop = !inTG || !['ios', 'android', 'android_x'].includes(tg.platform);
   $('#sheetBody').innerHTML = `
     <div class="sheet-head"><h2>Ready</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div>
     <div class="result">
@@ -513,20 +565,19 @@ function sheetResult() {
       <div class="result-meta"><span class="pill">${ic(icon)}${esc(label)}</span><span class="pill">${sizeStr(j.blob.size)}</span>
         ${j.note ? `<span class="pill ${/Over|too|no transp/i.test(j.note) ? 'warn' : ''}">${ic(/Over|too|no transp/i.test(j.note) ? 'triangle-alert' : 'check')}${esc(j.note)}</span>` : ''}</div>
       <div class="two">
-        ${canSend ? `<button class="btn primary big wide press" data-x="send">${ic('send')}<span>${j.sent ? 'Sent' : 'To chat'}</span></button>` : ''}
-        <button class="btn ${canSend ? 'tonal' : 'primary'} big wide press" data-x="dl">${ic('download')}<span>Save</span></button>
+        ${canSend ? `<button class="btn primary big wide press" data-x="send">${ic('send')}<span>${j.sent ? 'Sent' : 'Send to chat'}</span></button>` : ''}
+        ${desktop ? `<button class="btn ${canSend ? 'tonal' : 'primary'} big wide press" data-x="dl">${ic('download')}<span>Save</span></button>` : ''}
         ${canShare ? `<button class="btn tonal big wide press" data-x="share">${ic('share')}<span>Share</span></button>` : ''}
       </div>
       <button class="btn ghost wide press" data-x="again">${ic('layers')}<span>Other format</span></button>
     </div>`;
-  if (!canSend && !canShare) $('#sheetBody .two').style.gridTemplateColumns = '1fr';
+  if ($('#sheetBody .two').children.length < 2) $('#sheetBody .two').style.gridTemplateColumns = '1fr';
   hydrate($('#sheetBody'));
 }
 function download() {
   const j = S.result; if (!j) return;
   const a = document.createElement('a'); a.href = j.url; a.download = j.name; document.body.appendChild(a); a.click(); a.remove();
   haptic.ok();
-  if (inTG && ['ios', 'android'].includes(tg.platform)) toast('Tip: “To chat” saves to Telegram', 'send');
 }
 async function share() {
   const j = S.result;
@@ -555,12 +606,29 @@ async function sendToChat(btn) {
     await T.call('deliver', { id, n, name: j.name, fmt: j.fmt, mime: j.blob.type });
     j.sent = true; haptic.ok(); toast('Sent to chat', 'send');
     span.textContent = 'Sent';
-  } catch (e) { span.textContent = 'To chat'; fail(e); }
+  } catch (e) { span.textContent = 'Send to chat'; fail(e); }
   finally { btn.disabled = false; }
 }
 
 /* ============================================================ wiring */
-$('#pick').onclick = () => $('#file').click();
+const pickFile = accept => { const f = $('#file'); f.accept = accept; f.click(); };
+$('#pick').onclick = () => { haptic.tap(); sheetPicker(); openSheet(); };
+function sheetPicker() {
+  const body = $('#sheetBody');
+  body.innerHTML = `
+    <div class="sheet-head"><h2>Open</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div>
+    <div class="tiles picker">
+      <button class="tile press" data-x="gallery">${ic('image-play')}<span>Gallery</span></button>
+      <button class="tile press" data-x="chat">${ic('send')}<span>Telegram</span></button>
+      <button class="tile press" data-x="files">${ic('package')}<span>Files</span></button>
+    </div>
+    <div class="chips-static" style="margin:16px auto 4px">${['MP4', 'GIF', 'WEBM', 'TGS', 'Lottie', 'MOV', 'WebP'].map(x => `<span>${x}</span>`).join('')}</div>`;
+  hydrate(body);
+}
+async function fromChat() {
+  try { await T.call('askFile'); haptic.ok(); tg.close(); }
+  catch (e) { fail(e); }
+}
 $('#file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
 $('#sample').onclick = async () => {
   haptic.tap();
@@ -571,7 +639,8 @@ $('#close').onclick = goHome;
 $('#undo').onclick = undo; $('#redo').onclick = redo;
 $('#play').onclick = togglePlay;
 $$('.dock-btn').forEach(b => b.addEventListener('click', () => { if (S.tab !== b.dataset.tab) { haptic.tap(); selectTab(b.dataset.tab); } }));
-$('#scrub').addEventListener('input', e => { stopPlay(); S.at = +e.target.value; paintRange(e.target); requestPreview(); });
+$('#scrub').addEventListener('input', e => { stopPlay(); S.scrubbing = true; S.at = +e.target.value; paintRange(e.target); requestPreview(); });
+$('#scrub').addEventListener('change', () => { S.scrubbing = false; S.thumbs = {}; requestPreview(); });
 const cmp = $('#compare');
 cmp.addEventListener('pointerdown', e => { e.preventDefault(); compare(true); });
 ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => cmp.addEventListener(ev, () => compare(false)));
@@ -613,6 +682,10 @@ async function fetchSource(token) {
 
 (async function boot() {
   hydrate();
+  if (!inTG && !new URLSearchParams(location.search).has('debug')) {
+    $('.start-actions').innerHTML = `<a class="btn primary big press" href="https://t.me/ascii_tg_bot" style="text-decoration:none">${ic('send')}<span>Open in Telegram</span></a>`;
+    hydrate($('.start-actions')); showStart(); return;
+  }
   let saved = null; try { saved = JSON.parse(localStorage.getItem(LS)); } catch {}
   S.settings = clean(saved || DEFAULTS);
   loadFonts().catch(() => {});

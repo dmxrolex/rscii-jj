@@ -119,13 +119,16 @@ export function blockSet(size, bold) {
 
 /* ------------------------------------------------------------------ sampling */
 // Draw a source into a (w, h) grid with good area averaging: draw at 2x, then box 2x2.
-const scratch = { c: null, ctx: null };
+const scratch = new Map();
 function sample(src, w, h) {
-  const W = w * 2, H = h * 2;
-  if (!scratch.c || scratch.c.width !== W || scratch.c.height !== H) {
-    scratch.c = canvas(W, H); scratch.ctx = scratch.c.getContext('2d', { willReadFrequently: true });
+  const W = w * 2, H = h * 2, key = W + 'x' + H;
+  let sc = scratch.get(key);
+  if (!sc) {
+    if (scratch.size > 8) scratch.clear();
+    const c = canvas(W, H); sc = { c, ctx: c.getContext('2d', { willReadFrequently: true }) };
+    scratch.set(key, sc);
   }
-  const ctx = scratch.ctx;
+  const ctx = sc.ctx;
   ctx.clearRect(0, 0, W, H); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(src, 0, 0, W, H);
   const d = ctx.getImageData(0, 0, W, H).data;
@@ -165,8 +168,10 @@ export class Renderer {
     this.space = Math.max(0, this.gs.chars.indexOf(' '));
     if (s.mode === 'edges') this.edgeIdx = [...EDGE_CHARS].map(c => this.egs.chars.indexOf(c));
     this.out = canvas(this.width, this.height);
-    this.octx = this.out.getContext('2d', { willReadFrequently: true });
-    this.img = this.octx.createImageData(this.width, this.height);
+    this.octx = this.out.getContext('2d');
+    this.glyphs = canvas(this.width, this.height);          // coloured glyphs on transparent
+    this.gctx = this.glyphs.getContext('2d');
+    this.img = this.gctx.createImageData(this.width, this.height);
     const n = this.cols * this.rows;
     this.idx = new Int32Array(n); this.eidx = new Int8Array(n); this.empty = new Uint8Array(n);
     this.col = new Float32Array(n * 3);
@@ -320,10 +325,10 @@ export class Renderer {
     }
   }
 
+  /** Paint coloured glyph masks into the transparent glyph layer. */
   raster() {
     const C = this.cols, R = this.rows, cw = this.cw, ch = this.ch, W = this.width;
-    const d = this.img.data, gs = this.gs, eg = this.egs, col = this.col;
-    const [br, bgc, bb] = this.bg.map(v => v * 255), ba = this.transparent ? 0 : 255;
+    const d = this.img.data, gs = this.gs, eg = this.egs, col = this.col, mode = this.s.mode;
     for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
       const i = r * C + c, e = this.eidx[i];
       const set = e >= 0 ? eg : gs, gi = e >= 0 ? this.edgeIdx[e] : this.idx[i];
@@ -331,41 +336,28 @@ export class Renderer {
       const masks = set.masks;
       for (let y = 0; y < ch; y++) {
         let o = ((r * ch + y) * W + c * cw) * 4, m = mk + y * cw;
-        for (let x = 0; x < cw; x++, o += 4, m++) {
-          const a = masks[m] / 255;
-          if (this.transparent) { d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = a * 255; }
-          else { d[o] = br + (cr - br) * a; d[o + 1] = bgc + (cg - bgc) * a; d[o + 2] = bb + (cb - bb) * a; d[o + 3] = ba; }
-        }
+        for (let x = 0; x < cw; x++, o += 4, m++) { d[o] = cr; d[o + 1] = cg; d[o + 2] = cb; d[o + 3] = masks[m]; }
       }
     }
-    this.octx.putImageData(this.img, 0, 0);
+    this.gctx.putImageData(this.img, 0, 0);
   }
 
+  /** Background + glyphs + glow + CRT lines into the output canvas. */
   finish() {
     const s = this.s, ctx = this.octx, W = this.width, H = this.height;
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, W, H);
+    if (!this.transparent) { ctx.fillStyle = s.bg; ctx.fillRect(0, 0, W, H); }
+    ctx.drawImage(this.glyphs, 0, 0);
     if (s.glow > 0) {
-      if (!this.glowBuf) {
-        this.glowSrc = canvas(W, H);
+      if (!this.glowS1) {
         this.glowS1 = canvas(Math.max(2, Math.round(W / 5)), Math.max(2, Math.round(H / 5)));
         this.glowS2 = canvas(Math.max(2, Math.round(W / 14)), Math.max(2, Math.round(H / 14)));
-        this.glowBuf = true;
-      }
-      // glow only from the glyphs: copy them without background
-      const gctx = this.glowSrc.getContext('2d');
-      gctx.clearRect(0, 0, W, H);
-      if (this.transparent) gctx.drawImage(this.out, 0, 0);
-      else {
-        const im = gctx.createImageData(W, H), src = this.img.data, dst = im.data, bgv = this.bg.map(v => v * 255);
-        for (let o = 0; o < src.length; o += 4) {
-          const dr = src[o] - bgv[0], dg = src[o + 1] - bgv[1], db = src[o + 2] - bgv[2];
-          if (dr || dg || db) { dst[o] = src[o]; dst[o + 1] = src[o + 1]; dst[o + 2] = src[o + 2]; dst[o + 3] = Math.min(255, Math.abs(dr) + Math.abs(dg) + Math.abs(db)); }
-        }
-        gctx.putImageData(im, 0, 0);
       }
       for (const [buf, k] of [[this.glowS1, 0.9], [this.glowS2, 0.6]]) {
         const b = buf.getContext('2d'); b.clearRect(0, 0, buf.width, buf.height);
-        b.imageSmoothingEnabled = true; b.imageSmoothingQuality = 'high';
-        b.drawImage(this.glowSrc, 0, 0, buf.width, buf.height);
+        b.imageSmoothingEnabled = true; b.imageSmoothingQuality = 'medium';
+        b.drawImage(this.glyphs, 0, 0, buf.width, buf.height);
         ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = Math.min(1, s.glow * k);
         ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(buf, 0, 0, W, H); ctx.restore();

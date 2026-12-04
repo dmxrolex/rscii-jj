@@ -248,7 +248,7 @@ async function sticker(source, s, onProgress, signal) {
 /* ------------------------------------------------------------------ images */
 async function gif(source, s, onProgress, signal) {
   const { GIFEncoder, quantize, applyPalette } = await import('gifenc');
-  const r = await makeRenderer(source, s), p = plan(source, s, { fps: Math.min(s.fps, 25) });
+  const r = await makeRenderer(source, s), p = plan(source, s, { fps: Math.min(s.fps, 15) });
   const k = Math.min(1, 560 / r.width), w = Math.round(r.width * k), h = Math.round(r.height * k);
   const frame = framer(w, h, { flatten: !r.transparent, bg: flatBg(s) });
   const enc = GIFEncoder(), delay = Math.round(1000 / p.fps);
