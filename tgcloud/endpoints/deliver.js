@@ -5,7 +5,7 @@ import { eq } from 'sdk/db';
 import { readAll, drop, concat } from '../lib/files.js';
 import { checkSends } from '../lib/limits.js';
 import { MAX_BYTES } from '../lib/config.js';
-import { deliveries } from '../schema.js';
+import { deliveries, errors } from '../schema.js';
 
 const STICKER = new Set(['tgs', 'sticker']);
 const ACTION = { mp4: 'upload_video', m4v: 'upload_video', tgs: 'choose_sticker', sticker: 'choose_sticker' };
@@ -34,6 +34,7 @@ export default async function (input, ctx) {
   const type = String(input.mime || 'application/octet-stream').slice(0, 80);
   const file = () => new InputFile(bytes, name, { type });
   const chat_id = u.id;
+  let refused = null;
   try { await api.sendChatAction({ chat_id, action: ACTION[fmt] || 'upload_document' }); } catch {}
   try {
     if (STICKER.has(fmt)) {
@@ -42,7 +43,10 @@ export default async function (input, ctx) {
           reply_markup: { inline_keyboard: [[{ text: '➕ Add to my pack', callback_data: 'pack' }]] } });
       } catch (e) {
         if (/blocked|chat not found|PEER/i.test(e?.description || '')) throw e;
-        await api.sendDocument({ chat_id, document: file(), caption: 'Telegram didn\'t accept it as a sticker, here is the file.' });
+        const why = String(e?.description || e?.message || 'unknown').slice(0, 200);
+        refused = why;
+        try { await db.insert(errors).values({ userId: u.id, where: 'deliver:sticker', code: fmt, message: `${why} (${bytes.length} B)` }); } catch {}
+        await api.sendDocument({ chat_id, document: file(), caption: `Telegram didn't accept it as a sticker (${why}). Here is the file.` });
       }
     } else if (fmt === 'mp4' || fmt === 'm4v') {
       await api.sendVideo({ chat_id, video: file(), supports_streaming: true });
@@ -58,5 +62,5 @@ export default async function (input, ctx) {
   }
   await db.update(deliveries).set({ status: 'sent' }).where(eq(deliveries.key, key));
   await drop(key);
-  return { ok: true, size: bytes.length };
+  return { ok: true, size: bytes.length, sticker: STICKER.has(fmt) ? !refused : undefined, why: refused || undefined };
 }

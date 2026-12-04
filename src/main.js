@@ -834,7 +834,7 @@ async function uploadAndDeliver(blob, name, fmt, signal, step = () => {}) {
   }
   step(0.96, 'Sending to chat', 'Telegram is delivering it');
   for (let a = 0; ; a++) {
-    try { await T.call('deliver', { id, n, name, fmt, mime: blob.type }); break; }
+    try { return await T.call('deliver', { id, n, name, fmt, mime: blob.type }); }
     catch (e) { if (a >= 6 || !/Still sending/i.test(e?.message || '')) throw e; await sleep(1500); }
   }
 }
@@ -845,9 +845,11 @@ async function sendResult(inFlow = false) {
   const ctl = S.job;
   try {
     const base = inFlow ? 0.82 : 0;
-    await uploadAndDeliver(j.blob, j.name, j.fmt, ctl.signal, (f, ph, sub) => sheetProgress(base + (1 - base) * f, ph, sub));
+    const r = await uploadAndDeliver(j.blob, j.name, j.fmt, ctl.signal, (f, ph, sub) => sheetProgress(base + (1 - base) * f, ph, sub));
     sheetProgress(1, 'Sent');
-    j.sent = true; haptic.ok(); toast('Sent to chat', 'tg');
+    j.sent = true;
+    if (r?.sticker === false) { logError(new Error('Sticker refused: ' + r.why), 'sticker'); haptic.err(); toast('Telegram refused it as a sticker · sent as a file', 'triangle-alert'); }
+    else { haptic.ok(); toast('Sent to chat', 'tg'); }
     sheetResult();
   } catch (e) {
     if (e?.name === 'AbortError') { toast('Stopped', 'x'); sheetResult(); }

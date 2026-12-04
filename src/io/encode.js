@@ -442,7 +442,7 @@ const usesColor = s => s.color_mode !== 'solid';
    Each try is measured; the next guess is scaled from the closest measurement, so a fit is
    found in a few builds instead of walking a long ladder. */
 async function tgs(source, s, onProgress, signal, time = 0) {
-  const { buildLottie, buildSymbolLottie, loadVectorFont, tgsBytes, TGS_MAX } = await import('./vector.js');
+  const { buildLottie, buildSymbolLottie, loadVectorFont, tgsPack, TGS_MAX } = await import('./vector.js');
   const symMode = s.mode === 'symbols';
   const font = symMode ? null : await loadVectorFont(s.bold);
   const win = stickerWindow(source.info, time);
@@ -473,22 +473,22 @@ async function tgs(source, s, onProgress, signal, time = 0) {
     if (builds >= 9) break;
     builds++;
     const { chars, colors, syms, r, p } = await collect(source, s, { cols: c.cols, stable: c.stable }, { fps: c.fps, seconds: win.sec, start: win.start }, null, signal, color);
-    let anim = null, bytes = null;
+    let anim = null, bytes = null, packed = null;
     for (const maxColors of color ? [14, 10, 7] : [1]) {
       anim = symMode
         ? buildSymbolLottie({ syms, colors: color ? colors : null, solid: hexRgb(s.fg), symbols: [null, ...r.gs.syms], cols: r.cols, rows: r.rows, fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors, stroke: s.sym_stroke, size: s.sym_size })
         : buildLottie(font, { chars, colors: color ? colors : null, solid: hexRgb(s.fg), fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors });
-      bytes = tgsBytes(anim);
-      if (bytes.length <= LIMIT) break;
+      packed = tgsPack(anim, LIMIT); bytes = packed.bytes;
+      if (packed.load <= 1) break;
     }
-    seen.push({ ...c, bytes: bytes.length });
+    seen.push({ ...c, bytes: packed.load * LIMIT });       // effective size: whichever limit is tighter
     onProgress(Math.min(0.95, builds / 6));
-    if (bytes.length <= LIMIT) { result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1) }; break; }
-    if (!result || bytes.length < result.bytes.length) result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), over: true };
+    if (packed.load <= 1) { result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1) }; break; }
+    if (!result || packed.load < result.load) result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), over: true, load: packed.load };
     await tick();
   }
   const { bytes, c } = result, kb = Math.round(bytes.length / 1024);
-  if (result.over && bytes.length > TGS_MAX) throw new Error(`Too busy for a 64 KB sticker (${kb} KB) · try Outline mode or fewer characters`);
+  if (result.over) throw new Error(`Too busy for a 64 KB sticker (${kb} KB) · try Outline mode or fewer characters`);
   const meta = { cols: c.cols, rows: result.rows, fps: c.fps, sec: result.sec, kb, limitKb: 64, start: win.start, trimmed: win.trimmed, lottie: result.anim };
   return [bytes, `${c.cols}×${result.rows} · ${c.fps} fps · ${result.sec} s · ${kb} KB`, meta];
 }

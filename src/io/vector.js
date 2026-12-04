@@ -7,7 +7,10 @@
 // shape layers + groups + fills + transforms. Cells are run-length encoded over time; runs that share a
 // time span share one layer, so anything that stays still is stored once.
 import { parse } from 'opentype.js';
-import { gzipSync, strToU8, zipSync } from 'fflate';
+import { strToU8, zipSync } from 'fflate';
+import { gzip } from 'pako';
+// pako = real zlib level 9: ~8% smaller stickers than fflate's level 9 (which packs like zlib 6)
+const gz9 = raw => gzip(raw, { level: 9, memLevel: 9 });
 
 export const TGS_MAX = 64 * 1024;
 
@@ -174,7 +177,31 @@ export function buildLottie(font, { chars, colors, solid, fps, width, height, bg
 }
 
 export const lottieBytes = a => strToU8(JSON.stringify(a));
-export const tgsBytes = a => gzipSync(lottieBytes(a), { level: 9, mtime: 0 });
+export const tgsBytes = a => gz9(lottieBytes(a));
+/* Telegram's sticker validator also rejects files with too many shape objects, even under 64 KB
+   ("wrong file type"). Measured on real uploads: accepted up to ~8.9k shape items (2000 groups +
+   2887 paths + strokes + transforms); rejected at 14k and at 4000 groups with no animation at all.
+   Keyframes and raw JSON size are not it (9k path keyframes and 2.6 MB passed). Stay below. */
+// Best predictor across all uploads: number of JSON objects (accepted ≤ 38.9k, rejected ≥ 39.8k).
+export const TGS_BUDGET = { items: 8400, gr: 2200, sh: 2850, obj: 34000 };
+export function tgsComplexity(a) {
+  const c = { items: 0, gr: 0, sh: 0 };
+  const walk = list => {
+    for (const o of list || []) {
+      c.items++;
+      if (o.ty === 'gr') { c.gr++; walk(o.it); } else if (o.ty === 'sh') c.sh++;
+    }
+  };
+  for (const l of a.layers) walk(l.shapes);
+  return c;
+}
+/** gzip bytes + how full the sticker is against both limits (1 = at the limit). */
+export function tgsPack(a, limit) {
+  const raw = lottieBytes(a), bytes = gz9(raw), c = tgsComplexity(a), B = TGS_BUDGET;
+  let obj = 0; for (let i = 0; i < raw.length; i++) if (raw[i] === 123) obj++;      // '{' (no strings contain one)
+  c.obj = obj;
+  return { bytes, raw: raw.length, c, load: Math.max(bytes.length / limit, c.items / B.items, c.gr / B.gr, c.sh / B.sh, obj / B.obj) };
+}
 export const dotLottieBytes = a => zipSync({
   'manifest.json': strToU8(JSON.stringify({ version: '1', generator: 'ASCII Studio', animations: [{ id: 'ascii' }] })),
   'animations/ascii.json': lottieBytes(a),
@@ -194,7 +221,7 @@ export function buildSymbolLottie({ syms, colors, solid, symbols, cols, rows, fp
   const half = cell / 2 * size, sw = Math.max(0.3, r1(cell * stroke));
   const P = symbols.map(s => (s ? s.paths.map(p => (p.closed ? [...p.vertices, p.vertices[0]] : p.vertices)) : []));
   const zeros = new Map(), Z = len => zeros.get(len) || (zeros.set(len, Array.from({ length: len }, () => [0, 0])), zeros.get(len));
-  const col = ci => [...q.pal[ci].map(v => Math.round(v * 1000) / 1000), 1];
+  const col = ci => [...q.pal[ci].map(v => Math.round(v * 100) / 100), 1];
   const groups = [];
   for (let k = 0; k < n; k++) {
     let first = -1;

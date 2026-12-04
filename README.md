@@ -28,6 +28,13 @@ Sans Mono via opentype.js) with only shape layers, groups, fills and transforms.
 encoded over time, and runs that share a time span share one layer. If the file is still over 64 KB, the
 exporter steps down detail, fps and then length, and shows what it used.
 
+### Telegram's hidden TGS limit
+Besides ≤ 64 KB, Telegram's validator rejects stickers with too many shape objects (it answers
+"wrong file type", and the bot then falls back to sending a file). Measured with real uploads: ~8.9k shape
+items passed, 14k failed; keyframe count and raw JSON size don't matter. The TGS fitter budgets bytes
+*and* shape items, so exports are always accepted as stickers. If Telegram still refuses one, the bot says
+why in the caption and the reason is logged in the `errors` table.
+
 ### Video sticker
 VP9 WebM, longest side 512 px, ≤ 3 s, ≤ 30 fps, no audio, ≤ 256 KB. The exporter searches bitrate first; when
 the encoder can't go lower (busy text hits VP9's floor) it calms the content instead: steadier glyphs, then

@@ -20,7 +20,8 @@
     "gifuct-js": "^2.1.2",
     "lottie-web": "^5.13.0",
     "mediabunny": "^1.66.5",
-    "opentype.js": "^2.0.0"
+    "opentype.js": "^2.0.0",
+    "pako": "^3.0.3"
   },
   "type": "module"
 }
