@@ -5,6 +5,7 @@ import { Renderer, loadFonts } from './engine/render.js';
 import { SYMBOL_SETS, librarySymbols, weighted, parseLibraryJson, parseSvgSymbols, libraryJson } from './engine/symbols.js';
 import { openSource } from './io/decode.js';
 import { lifeSource, LIFE_STYLES } from './io/life.js';
+import { cropSource, isSquare } from './io/crop.js';
 import { FORMATS, ALPHA, SOUND, available, exportAs, stickerWindow } from './io/encode.js';
 import * as T from './tg.js';
 
@@ -166,7 +167,7 @@ async function showEditor() {
   S.fcP = buildFrameCache(); S.fcP.then(() => { if (!S.playing && !liveReady()) requestPreview(); });
   S.avail = await available(S.src.info);
   if (!S.avail.has(S.fmt)) S.fmt = S.avail.has('tgs') ? 'tgs' : [...S.avail][0];
-  renderTarget(); renderSnd(); requestPreview();
+  renderTarget(); renderSnd(); syncLife(); requestPreview();
   T.back.show(true);
 }
 
@@ -179,7 +180,7 @@ async function openFile(file, label) {
     if (!src.info.width || !src.info.height) throw new Error("Can't read this file");
     stopPlay(); S.base?.close?.();
     S.base = src; S.src = src; S.lifeKey = ''; S.srcSeq++; S.win = 0; liveClear();
-    const lk = lifeKey(); if (lk) { S.src = lifeSource(src, lifeParams()); S.lifeKey = lk; }
+    S.src = chain(); S.lifeKey = srcKey();
      S.name = label || file.name || 'file'; S.result = null; S.job = null;
     loader(false); haptic.ok(); await showEditor();
     if (!S.playing && S.src.info.duration) setTimeout(() => { if (!S.playing && !$('#editor').hidden) togglePlay(true); }, 350);
@@ -229,11 +230,20 @@ const dur = () => S.src?.info.duration || 0;
 const baseStill = () => !!S.base && !S.base.info.duration;
 const lifeParams = () => ({ style: S.settings.life, amount: S.settings.life_amount, secs: S.settings.life_secs });
 const lifeKey = () => baseStill() && S.settings.life !== 'off' ? Object.values(lifeParams()).join() : '';
+/** TGS is a square canvas: fill it by cropping the picture to a square instead of letterboxing it. */
+const cropOn = () => !!S.base && S.fmt === 'tgs' && S.settings.frame === 'fill' && !isSquare(S.base.info);
+const srcKey = () => lifeKey() + '|' + (cropOn() ? 'c' + S.settings.focus : '');
+function chain() {
+  let src = S.base;
+  if (lifeKey()) src = lifeSource(src, lifeParams());
+  if (cropOn()) src = cropSource(src, { focus: S.settings.focus });
+  return src;
+}
 async function syncLife() {
-  const key = lifeKey();
-  if (!S.base || S.base.info.duration || key === S.lifeKey) return;
+  const key = srcKey();
+  if (!S.base || key === S.lifeKey) return;
   S.lifeKey = key;
-  S.src = key ? lifeSource(S.base, lifeParams()) : S.base; S.srcSeq++;
+  S.src = chain(); S.srcSeq++;
   stopPlay();
   $('#scrubRow').hidden = !dur(); syncStage();
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
@@ -415,11 +425,12 @@ const KNOBS = {
   cols: ['ruler', 'Detail', 16, 200, 2], contrast: ['contrast', 'Contrast', 0.4, 2.5, 0.05], brightness: ['sun', 'Light', -0.5, 0.5, 0.02],
   glow: ['sparkles', 'Glow', 0, 1.5, 0.05], stable: ['waves', 'Smooth', 0, 1, 0.05], fps: ['gauge', 'Speed', 4, 60, 1],
   max_seconds: ['timer', 'Length', 1, 30, 1], edge_sensitivity: ['pencil-line', 'Edges', 0, 1, 0.05],
-  life_amount: ['wind', 'Move', 0.1, 1, 0.05], life_secs: ['repeat', 'Loop', 2, 6, 1],
+  life_amount: ['wind', 'Move', 0.1, 1, 0.05], life_secs: ['repeat', 'Loop', 2, 6, 1], focus: ['maximize', 'Focus', 0, 1, 0.05],
 };
 function knobList() {
   const s = S.settings, still = baseStill(), k = ['cols', 'contrast', 'brightness', 'glow'];
   if (s.mode === 'edges') k.push('edge_sensitivity');
+  if (cropOn()) k.push('focus');
   if (still) { k.push('life'); if (s.life !== 'off') k.push('life_amount', 'life_secs'); }
   else if (dur()) k.push('stable', 'fps', 'max_seconds');
   return k;
@@ -515,6 +526,7 @@ function renderPanel(animate = false, dir = '') {
           <button class="lab-btn press ${dirty ? '' : 'off'}" data-act="knobreset" aria-label="Reset">${ic('rotate-ccw')}</button></div></div>`;
     }
     h += `<div class="flags">${tog('invert', 'contrast', 'Invert')}${tog('scanlines', 'scan-line', 'CRT')}${tog('bold', 'bold', 'Bold')}
+        ${S.fmt === 'tgs' && S.base && !isSquare(S.base.info) ? `<button class="tog press ${s.frame === 'fill' ? 'on' : ''}" data-act="frame" aria-label="Fill the square sticker">${ic('maximize')}Fill</button>` : ''}
         <button class="tog press" data-act="reset" aria-label="Reset all">${ic('rotate-ccw')}Reset</button></div>`;
   }
   p.innerHTML = `<div class="pane ${animate ? dir : ''}" ${animate ? '' : 'style="animation:none"'}>${h}</div>`; hydrate(p);
@@ -541,7 +553,7 @@ function picker(key, custom) {
 }
 const SLIDE_UI = {
   cols: v => v + ' cols', glow: v => Math.round(v * 100) + '%', contrast: v => (+v).toFixed(2), brightness: v => (v > 0 ? '+' : '') + (+v).toFixed(2),
-  edge_sensitivity: v => Math.round(v * 100) + '%', fps: v => v + ' fps', max_seconds: v => v + ' s', stable: v => Math.round(v * 100) + '%', life_amount: v => Math.round(v * 100) + '%', life_secs: v => v + ' s',
+  edge_sensitivity: v => Math.round(v * 100) + '%', fps: v => v + ' fps', max_seconds: v => v + ' s', stable: v => Math.round(v * 100) + '%', life_amount: v => Math.round(v * 100) + '%', focus: v => Math.round(v * 100) + '%', life_secs: v => v + ' s',
   sym_stroke: v => Math.round(v * 100) + '%', sym_size: v => Math.round(v * 100) + '%',
 };
 function slider(icon, key, min, max, step, val) {
@@ -609,6 +621,7 @@ $('#panel').addEventListener('click', e => {
   else if (a === 'bg') set({ bg: v });
   else if (a === 'toggle') set({ [v]: !s[v] });
   else if (a === 'life') set({ life: v });
+  else if (a === 'frame') set({ frame: s.frame === 'fill' ? 'fit' : 'fill' });
   else if (a === 'reset') { S.preset = 'matrix'; set({ ...DEFAULTS }); toast('Reset', 'rotate-ccw'); }
 });
 $('#panel').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'custom') applyCustom(); });
@@ -796,7 +809,7 @@ function renderMenu() {
 function selectFmt(k) {
   if (k === S.fmt) { closeMenu(); return; }
   S.fmt = k; localStorage.setItem('ascii.fmt', k); haptic.tap();
-  closeMenu(); renderTarget(); renderSnd(); updateWin(); syncStage(); requestPreview();
+  closeMenu(); renderTarget(); renderSnd(); updateWin(); syncLife(); syncStage(); requestPreview();
   flash(k === 'sticker' ? 'Video sticker' : FORMATS[k][1]);
 }
 menu.addEventListener('click', e => {
@@ -924,6 +937,8 @@ $('#sheetBody').addEventListener('click', e => {
   else if (x === 'adjust') closeSheet();
   else if (x === 'dl') download();
   else if (x === 'send') sendResult();
+  else if (x === 'pack') openPackPicker();
+  else if (x === 'result') sheetResult();
   else if (x === 'copy') { navigator.clipboard?.writeText(t.dataset.detail || '').then(() => toast('Copied', 'check'), () => {}); }
   else if (x === 'retry') S.retry?.();
   else if (x === 'done') closeSheet();
@@ -1031,6 +1046,7 @@ async function sheetResult() {
       ${inTG && desktop ? `<button class="btn tonal wide press" data-x="dl">${ic('download')}<span>Save</span></button>`
                         : `<button class="btn tonal wide press" data-x="adjust">${ic('sliders-horizontal')}<span>Keep editing</span></button>`}
     </div>
+    ${inTG && (j.fmt === 'tgs' || j.fmt === 'sticker') ? `<button class="btn tonal wide press packadd" data-x="pack">${ic('sticker')}<span>${j.packed ? 'Added to ' + esc(j.packed) : 'Add to sticker pack'}</span></button>` : ''}
     <div class="done-links"><button class="press" data-x="again">${ic('layers')}Other format</button>${inTG && desktop ? `<button class="press" data-x="adjust">${ic('sliders-horizontal')}Keep editing</button>` : ''}</div>`;
   $('#sheetBody audio-note')?.remove();
   hydrate($('#sheetBody'));
@@ -1056,8 +1072,8 @@ function download() {
 /* ---- send to chat: chunked upload with live progress, then the bot posts it */
 const CHUNK = 384 * 1024;
 const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
-/** Chunked upload + bot delivery. step(fraction, phase, sub) reports progress. */
-async function uploadAndDeliver(blob, name, fmt, signal, step = () => {}) {
+/** Chunked upload; returns {id, n} for deliver / packAdd. step(fraction, phase, sub) reports progress. */
+async function uploadChunks(blob, signal, step = () => {}) {
   if (blob.size > 49 * 1024 * 1024) throw new Error('Over 50 MB');
   const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => (b % 36).toString(36)).join('');
   const n = Math.max(1, Math.ceil(blob.size / CHUNK));
@@ -1070,6 +1086,11 @@ async function uploadAndDeliver(blob, name, fmt, signal, step = () => {}) {
       catch (e) { if (a >= 3 || e?.type === 'ENDPOINT_ERROR') throw e; await sleep(700 * (a + 1)); }
     }
   }
+  return { id, n };
+}
+/** Chunked upload + bot delivery. */
+async function uploadAndDeliver(blob, name, fmt, signal, step = () => {}) {
+  const { id, n } = await uploadChunks(blob, signal, step);
   step(0.96, 'Sending to chat', 'Telegram is delivering it');
   for (let a = 0; ; a++) {
     try { return await T.call('deliver', { id, n, name, fmt, mime: blob.type }); }
@@ -1094,6 +1115,146 @@ async function sendResult(inFlow = false) {
     else { logError(e, 'send:' + j.fmt); haptic.err(); sheetError(e, () => sendResult()); }
   } finally { if (own) { S.job = null; T.guard(false); } }
 }
+
+/* ============================================================ sticker packs */
+const KINDS = { tgs: 'animated', sticker: 'video' };
+const EMOJI = ['✨', '😀', '🔥', '💚', '👾', '🤖', '😎', '🎉', '🌀', '💎'];
+const PK = { bot: '', emoji: '✨', sel: 'new', title: '', list: null };
+const packLink = n => `https://t.me/addstickers/${n}`;
+const kindName = k => (k === 'animated' ? 'Animated' : 'Video');
+const countStr = n => `${n} sticker${n === 1 ? '' : 's'}`;
+async function loadPacks() {
+  const r = await T.call('packList');
+  PK.bot = r.bot || PK.bot; PK.list = r.packs || [];
+  return PK.list;
+}
+const creditOf = () => (PK.bot ? ` · @${PK.bot}` : '');
+
+/** Step 1: pick a pack (or start a new one) and an emoji. */
+async function openPackPicker() {
+  const j = S.result; if (!j) return;
+  const kind = KINDS[j.fmt];
+  $('#sheetBody').innerHTML = `<div class="sheet-head"><h2>Add to pack</h2><button class="icon-btn press" data-x="result" aria-label="Back">${ic('chevron-left')}</button></div>
+    <div class="pk-load">${ic('loader-circle')}</div>`;
+  hydrate($('#sheetBody'));
+  let list = [];
+  try { list = (await loadPacks()).filter(p => p.kind === kind && p.count < 120); }
+  catch (e) { logError(e, 'packList'); return sheetError(e, openPackPicker); }
+  PK.sel = list[0]?.name || 'new';
+  const first = (T.user()?.first_name || 'My').slice(0, 24);
+  PK.title = PK.title || `${first}'s ASCII`;
+  const rows = list.map(p => `<button class="pk-row press ${PK.sel === p.name ? 'on' : ''}" data-p="sel" data-name="${esc(p.name)}">
+      <span class="pk-ico">${ic('sticker')}</span><span class="pk-t"><b>${esc(p.title)}</b><small>${countStr(p.count)}</small></span><span class="pk-dot"></span></button>`).join('');
+  $('#sheetBody').innerHTML = `<div class="sheet-head"><h2>Add to pack</h2><button class="icon-btn press" data-x="result" aria-label="Back">${ic('chevron-left')}</button></div>
+    <div class="pk-list">${rows}
+      <button class="pk-row press ${PK.sel === 'new' ? 'on' : ''}" data-p="sel" data-name="new"><span class="pk-ico plus">${ic('plus')}</span><span class="pk-t"><b>New ${kindName(kind).toLowerCase()} pack</b><small>${list.length ? 'Start another' : 'Your first one'}</small></span><span class="pk-dot"></span></button>
+    </div>
+    <div class="pk-new" ${PK.sel === 'new' ? '' : 'hidden'}>
+      <label class="pk-in"><input id="pkTitle" maxlength="${64 - creditOf().length}" value="${esc(PK.title)}" placeholder="Pack name" autocomplete="off"><em>${esc(creditOf())}</em></label>
+    </div>
+    <div class="pk-emo" aria-label="Emoji">${EMOJI.map(e => `<button class="press ${PK.emoji === e ? 'on' : ''}" data-p="emo" data-e="${e}">${e}</button>`).join('')}</div>
+    <div class="sheet-foot"><button class="btn primary big wide press" data-p="go">${ic('plus')}<span>Add sticker</span></button></div>`;
+  hydrate($('#sheetBody'));
+  $('#pkTitle')?.addEventListener('input', e => { PK.title = e.target.value; });
+}
+
+/** Step 2: upload and add. */
+async function addToPack() {
+  const j = S.result, kind = KINDS[j.fmt];
+  const input = { fmt: j.fmt, emoji: PK.emoji };
+  if (PK.sel === 'new') input.title = (PK.title || '').trim();
+  else input.pack = PK.sel;
+  const ctl = new AbortController(); S.job = ctl; S.jobFmt = j.fmt; T.guard(true);
+  try {
+    sheetProgress(0, 'Uploading');
+    const { id, n } = await uploadChunks(j.blob, ctl.signal, (f, ph, sub) => sheetProgress(0.8 * f / 0.92, ph, sub));
+    sheetProgress(0.88, 'Adding to pack', 'Telegram is updating your pack');
+    let r;
+    for (let a = 0; ; a++) {
+      try { r = await T.call('packAdd', { ...input, id, n }); break; }
+      catch (e) { if (a >= 5 || !/Still adding/i.test(e?.message || '')) throw e; await sleep(1200); }
+    }
+    sheetProgress(1, 'Done');
+    j.packed = r.title || 'pack'; j.packLink = r.link;
+    haptic.ok();
+    packDone(r);
+  } catch (e) {
+    if (e?.name === 'AbortError') { toast('Stopped', 'x'); openPackPicker(); }
+    else {
+      logError(e, 'packAdd');
+      haptic.err();
+      if (e?.code === 'START_BOT') toast('Open the bot chat once and press Start', 'triangle-alert');
+      sheetError(e, () => addToPack());
+    }
+  } finally { S.job = null; T.guard(false); }
+}
+function packDone(r) {
+  $('#sheetBody').innerHTML = `<div class="pk-done">
+      <div class="pk-big">${ic('check')}</div>
+      <h3>Added to your pack</h3>
+      <p><b>${esc(r.title)}</b><br><small>${countStr(r.count)} · ${kindName(r.kind)}</small></p>
+    </div>
+    <div class="two">
+      <button class="btn primary wide press" data-p="open" data-name="${esc(r.name)}">${ic('external-link')}<span>Open pack</span></button>
+      <button class="btn tonal wide press" data-p="share" data-name="${esc(r.name)}">${ic('share')}<span>Share link</span></button>
+    </div>
+    <div class="done-links"><button class="press" data-x="result">${ic('chevron-left')}Back</button><button class="press" data-p="mine">${ic('layers')}My packs</button></div>`;
+  hydrate($('#sheetBody'));
+}
+
+/** My packs: every pack made here, with links. */
+async function openPacks() {
+  if (sheet.hidden || !sheet.classList.contains('show')) openSheet();
+  $('#sheetBody').innerHTML = `<div class="sheet-head"><h2>My sticker packs</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div><div class="pk-load">${ic('loader-circle')}</div>`;
+  hydrate($('#sheetBody'));
+  let list;
+  try { list = await loadPacks(); }
+  catch (e) { logError(e, 'packList'); return sheetError(e, openPacks); }
+  if (!list.length) {
+    $('#sheetBody').innerHTML = `<div class="sheet-head"><h2>My sticker packs</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div>
+      <div class="pk-empty">${ic('sticker')}<h3>No packs yet</h3><p>Export a TGS or video sticker, then tap <b>Add to sticker pack</b>. It becomes a real Telegram pack${PK.bot ? ` credited to @${esc(PK.bot)}` : ''}.</p></div>`;
+    return hydrate($('#sheetBody'));
+  }
+  $('#sheetBody').innerHTML = `<div class="sheet-head"><h2>My sticker packs</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div>
+    <div class="pk-cards">${list.map(p => `<div class="pk-card" data-name="${esc(p.name)}">
+      <div class="pk-thumbs"><span class="ph">${ic('sticker')}</span></div>
+      <div class="pk-t"><b>${esc(p.title)}</b><small>${countStr(p.count)} · ${kindName(p.kind)}</small>
+        <code>t.me/addstickers/${esc(p.name)}</code></div>
+      <div class="pk-acts">
+        <button class="press" data-p="open" data-name="${esc(p.name)}" aria-label="Open in Telegram">${ic('external-link')}</button>
+        <button class="press" data-p="share" data-name="${esc(p.name)}" aria-label="Share">${ic('share')}</button>
+        <button class="press" data-p="copy" data-name="${esc(p.name)}" aria-label="Copy link">${ic('link')}</button>
+        <button class="press del" data-p="del" data-name="${esc(p.name)}" aria-label="Delete">${ic('trash-2')}</button>
+      </div></div>`).join('')}</div>`;
+  hydrate($('#sheetBody'));
+  for (const p of list.slice(0, 12)) {
+    T.call('packThumbs', { name: p.name }).then(r => {
+      const box = $(`.pk-card[data-name="${CSS.escape(p.name)}"] .pk-thumbs`); if (!box || !r?.thumbs?.length) return;
+      box.innerHTML = r.thumbs.map(u => `<img src="${u}" alt="">`).join('');
+    }).catch(() => {});
+  }
+}
+$('#sheetBody').addEventListener('click', async e => {
+  const t = e.target.closest('[data-p]'); if (!t) return;
+  haptic.tap();
+  const p = t.dataset.p, name = t.dataset.name;
+  if (p === 'sel') {
+    PK.sel = name;
+    $$('#sheetBody .pk-row').forEach(r => r.classList.toggle('on', r.dataset.name === name));
+    $('#sheetBody .pk-new').hidden = name !== 'new';
+  } else if (p === 'emo') { PK.emoji = t.dataset.e; $$('#sheetBody .pk-emo button').forEach(b => b.classList.toggle('on', b === t)); }
+  else if (p === 'go') addToPack();
+  else if (p === 'open') T.openLink(packLink(name));
+  else if (p === 'share') T.openLink(`https://t.me/share/url?url=${encodeURIComponent(packLink(name))}&text=${encodeURIComponent('My ASCII sticker pack')}`);
+  else if (p === 'copy') { navigator.clipboard?.writeText(packLink(name)).then(() => toast('Link copied', 'check'), () => toast(packLink(name), 'link')); }
+  else if (p === 'mine') openPacks();
+  else if (p === 'del') {
+    if (!(await T.confirmAsk('Delete this pack from Telegram? Its stickers are removed for everyone.'))) return;
+    try { await T.call('packDelete', { name }); haptic.ok(); toast('Pack deleted', 'check'); openPacks(); }
+    catch (err) { haptic.err(); toast(err?.message || 'Could not delete', 'triangle-alert'); }
+  }
+});
+$('#packsBtn').onclick = () => { haptic.tap(); openPacks(); };
 
 /* ---- line-symbol libraries: import (Grider library.json / SVG), export */
 $('#libfile').onchange = async e => {
@@ -1173,8 +1334,10 @@ async function fetchSource(token) {
   loadFonts().catch(() => {});
   showStart();
   if (inTG) {
+    $('#packsBtn').hidden = false;
     showMe(T.user());
     T.call('me').then(r => {
+      if (r?.bot) PK.bot = r.bot;
       if (r?.user) showMe({ ...T.user(), ...r.user });
       if (!saved && r?.settings) { S.settings = clean(r.settings); if (r.preset) S.preset = r.preset; }
     }).catch(() => {});

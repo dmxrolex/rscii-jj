@@ -60,3 +60,15 @@ export const errors = table('errors', {
 }, (t) => ({
   ageIdx: index('idx_errors_age').on(t.created),
 }));
+
+// Sticker packs the studio made for a user (one pack holds a single kind: animated .tgs or video .webm).
+export const packs = table('packs', {
+  name:    text('name').primaryKey(),               // Telegram short name, ends with _by_<bot>
+  userId:  integer('user_id').notNull(),
+  title:   text('title').notNull(),
+  kind:    text('kind').notNull(),                  // animated | video
+  count:   integer('count').default(0),
+  created: integer('created_at').default(sql`(unixepoch())`),
+}, (t) => ({
+  userIdx: index('idx_packs_user').on(t.userId, t.created),
+}));

@@ -36,6 +36,7 @@ export const DEFAULTS = {
   dither: true, bold: false, out_width: 960, stable: 0.35,
   sym_set: 'lines', sym_stroke: 0.1, sym_size: 0.85, custom_symbols: null,
   life: 'off', life_amount: 0.35, life_secs: 3,
+  frame: 'fill', focus: 0.5,
 };
 
 const P = (label, s) => [label, s];
@@ -65,9 +66,9 @@ export function applyPreset(key, cur) {
 }
 
 /** The parts of a look worth keeping: everything about the style, nothing about size or timing. */
-const LOOK_DROP = ['cols', 'fps', 'max_seconds', 'out_width', 'src_palette', 'life', 'life_amount', 'life_secs'];
+const LOOK_DROP = ['cols', 'fps', 'max_seconds', 'out_width', 'src_palette', 'life', 'life_amount', 'life_secs', 'frame', 'focus'];
 export function lookOf(s) { const o = {}; for (const k in s) if (!LOOK_DROP.includes(k)) o[k] = s[k]; return o; }
-export function applyLook(look, cur) { return { ...cur, ...lookOf(clean({ ...DEFAULTS, ...look })), cols: cur.cols, fps: cur.fps, max_seconds: cur.max_seconds, life: cur.life, life_amount: cur.life_amount, life_secs: cur.life_secs }; }
+export function applyLook(look, cur) { return { ...cur, ...lookOf(clean({ ...DEFAULTS, ...look })), cols: cur.cols, fps: cur.fps, max_seconds: cur.max_seconds, life: cur.life, life_amount: cur.life_amount, life_secs: cur.life_secs, frame: cur.frame, focus: cur.focus }; }
 
 /** "Surprise me": a random but good-looking combination (dark ink on light paper, contrasting neon on dark, true colour...). */
 export function randomLook(cur) {
@@ -105,6 +106,8 @@ export function clean(s) {
   for (const k of ['fg', 'fg2', 'bg']) if (!(k === 'bg' && o[k] === 'transparent') && !/^#[0-9a-f]{6}$/i.test(o[k])) o[k] = DEFAULTS[k];
   o.charset = String(o.charset || ' #').slice(0, 128);
   if (!['off', 'sway', 'ripple', 'breathe', 'drift'].includes(o.life)) o.life = 'off';
+  o.frame = o.frame === 'fit' ? 'fit' : 'fill';
+  o.focus = c(o.focus, 0, 1, 0.5);
   o.life_amount = c(o.life_amount, 0.1, 1, 0.35);
   o.life_secs = Math.round(c(o.life_secs, 2, 6, 3));
   o.sym_stroke = c(o.sym_stroke, 0.03, 0.3, 0.1);

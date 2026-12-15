@@ -55,3 +55,13 @@ export function call(name, input = {}) {
 
 export const startParam = () => tg?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('src');
 export const user = () => tg?.initDataUnsafe?.user || null;
+
+/** Open a link: t.me links inside Telegram, anything else in the browser. */
+export function openLink(url) {
+  try {
+    if (inTG && /^https:\/\/t\.me\//.test(url)) return tg.openTelegramLink(url);
+    if (inTG) return tg.openLink(url);
+  } catch {}
+  window.open(url, '_blank', 'noopener');
+}
+export const confirmAsk = (text) => new Promise(res => { if (inTG && tg.showConfirm) tg.showConfirm(text, ok => res(!!ok)); else res(confirm(text)); });

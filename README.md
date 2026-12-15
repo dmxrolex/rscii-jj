@@ -43,7 +43,7 @@ play / pause, and a **Life** chip on photos.
 | Group | Out | Notes |
 |---|---|---|
 | Video | MP4 · WebM · MOV · MKV · M4V | Keep the original **sound** (toggle). WebM keeps **transparency** |
-| Telegram | **TGS** animated sticker · **Video sticker** (.webm) | Both auto-fit Telegram's sticker limits; sent as a sticker with *Add to my pack* |
+| Telegram | **TGS** animated sticker · **Video sticker** (.webm) | Both auto-fit Telegram's sticker limits; sent as a sticker; *Add to sticker pack* creates real packs (see below) |
 | Image | GIF · animated WebP · APNG · PNG · JPG · PNG frames (.zip) | GIF / WebP / APNG / PNG keep transparency |
 | Vector | **Lottie JSON** · dotLottie | Each character is its real glyph outline |
 | Code | HTML player · TXT | |
@@ -76,6 +76,19 @@ position**, and the export sheet says so ("3 s from 0:04") before you render.
 **Preview** renders the exact file and plays it (TGS/Lottie through lottie-web) with its real size, grid and
 fps. **Send to chat** renders, uploads and delivers in one go with live progress. Delivery is idempotent,
 rate-limited per user, and errors are reported to the `errors` table.
+
+### TGS fills the square
+A TGS canvas is 512×512, so a wide clip used to leave most of it empty. For TGS the source is now cropped to a
+square (`src/io/crop.js`); the **Focus** knob slides the crop, and the **Fill / Fit** chip turns it off.
+The preview and the export use the same crop.
+
+### Sticker packs
+After exporting a TGS or video sticker, **Add to sticker pack** puts it in one of your packs or starts a new one.
+Packs are real Telegram sets named `ascii_<id>_<kind><rand>_by_<bot>` and titled `<your name> · @<bot>`, so the
+studio is credited. A set holds one sticker type, so animated and video stickers get separate packs.
+**My sticker packs** on the home screen lists every pack with thumbnails, count, *Open in Telegram*, *Share*,
+*Copy link* and *Delete*. Server: `packAdd`, `packList`, `packThumbs`, `packDelete` and the `packs` table; the
+*Add to my pack* button under a sent sticker uses the same code.
 
 ### Line symbols (Grider-compatible)
 Mode **Lines** draws each cell as a stroked vector symbol (a few line points in a −1…1 box, with a

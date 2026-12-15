@@ -6,7 +6,8 @@
 <meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark light">
 <title>ASCII Studio</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2330d158'/%3E%3Ctext x='32' y='44' font-family='monospace' font-size='34' font-weight='700' text-anchor='middle' fill='%23000'%3E%40%3C/text%3E%3C/svg%3E">
+<link rel="icon" type="image/png" href="/favicon-64.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
@@ -28,6 +29,7 @@
       <span class="fmt" style="--c:#64d2ff;--i:1"><i data-i="image"></i>GIF · WEBP · PNG</span>
       <span class="fmt" style="--c:#2aabee;--i:2"><i data-i="sticker"></i>TGS · LOTTIE</span>
     </div>
+    <button class="packs-btn press" id="packsBtn" hidden><i data-i="sticker"></i><span>My sticker packs</span></button>
     <input type="file" id="file" hidden>
     <input type="file" id="libfile" accept=".json,.svg,application/json,image/svg+xml" hidden>
   </section>
