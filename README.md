@@ -56,6 +56,18 @@ Mode **Lines** draws each cell as a stroked vector symbol (a few line points in 
 flattened, weights measured from ink), and export the current set as `library.json`.
 In TGS each cell is one group for the whole clip whose path switches symbol with hold keyframes, so
 line symbols fit about 2–3× more cells in 64 KB than font glyphs, and TGS can go up to **60 fps**
+
+### Flow strokes
+The **Flow strokes** symbol set (presets *Engraving* and *Flow colour*) draws each cell as a stroke that
+**follows the image's own direction**: a structure tensor, pooled over neighbouring cells, gives the local
+angle; 8 angles x 4 weights, and every weight lights about the same amount of ink at every angle, so
+tone stays even while the lines flow along grass, hair, water and edges. Cells with no clear direction fall
+back to a density dot. Idea from [yusen-dev/living-ascii](https://github.com/yusen-dev/living-ascii) (MIT).
+
+### Looks
+**Surprise me** rolls a random but readable combination (dark ink on paper, neon on dark, true colour...).
+**Save look** keeps the current style (not size or timing) on the device (`localStorage`, up to 24) and
+re-applies it to any file. Inspired by ascii-magic's favourites / recipes.
 (set fps in Tune).
 
 ### Exact colours from Lottie / TGS

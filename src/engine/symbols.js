@@ -61,6 +61,27 @@ export const SYMBOL_SETS = {
   ]],
 };
 
+/* Flow strokes: a stroke turned to 8 angles x 4 weights, chosen by the image's own local direction
+   (idea from living-ascii, MIT). Same stroke length at every angle, so every angle carries the same ink.
+   Layout: 0..31 = band * 8 + angle bin, 32..35 = direction-less symbols for flat areas, light -> heavy. */
+export const FLOW_BINS = 8;
+export function flowSymbols() {
+  const bands = [[0.24, [0]], [0.5, [0]], [0.72, [0]], [0.72, [-0.26, 0.26]]];
+  const names = ['-', '\\', '\\', '|', '|', '/', '/', '/'];
+  const r = v => +v.toFixed(3), out = [];
+  bands.forEach(([half, offs]) => {
+    for (let b = 0; b < FLOW_BINS; b++) {
+      const th = b * Math.PI / FLOW_BINS, dx = Math.cos(th), dy = Math.sin(th);
+      out.push({ name: names[b], paths: offs.map(o => ({ closed: false, vertices: [[r(-dx * half - dy * o), r(-dy * half + dx * o)], [r(dx * half - dy * o), r(dy * half + dx * o)]] })) });
+    }
+  });
+  out.push(S('·', L([-0.04, 0], [0.04, 0])), S('+', L([0, -0.32], [0, 0.32]), L([-0.32, 0], [0.32, 0])),
+    S('*', L([0, -0.45], [0, 0.45]), L([-0.4, -0.22], [0.4, 0.22]), L([-0.4, 0.22], [0.4, -0.22])),
+    S('#', L([-0.2, -0.6], [-0.2, 0.6]), L([0.2, -0.6], [0.2, 0.6]), L([-0.6, -0.2], [0.6, -0.2]), L([-0.6, 0.2], [0.6, 0.2])));
+  return out;
+}
+SYMBOL_SETS.flow = ['Flow strokes', flowSymbols(), [8 + 0, 8 + 1, 16 + 2, 16 + 3, 24 + 5]];
+
 /* ------------------------------------------------------------------ normalise / validate */
 const num = (v, lo, hi) => (Number.isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : 0);
 

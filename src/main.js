@@ -1,6 +1,6 @@
 import './ui/app.css';
 import { ICONS } from './ui/icons.js';
-import { CHARSETS, PALETTE, BACKGROUNDS, DEFAULTS, PRESETS, applyPreset, clean } from './engine/settings.js';
+import { CHARSETS, PALETTE, BACKGROUNDS, DEFAULTS, PRESETS, applyPreset, applyLook, lookOf, randomLook, clean } from './engine/settings.js';
 import { Renderer, loadFonts } from './engine/render.js';
 import { SYMBOL_SETS, librarySymbols, weighted, parseLibraryJson, parseSvgSymbols, libraryJson } from './engine/symbols.js';
 import { openSource } from './io/decode.js';
@@ -99,7 +99,7 @@ const LS = 'ascii.settings.v4';
 const S = {
   src: null, name: '', settings: null, preset: localStorage.getItem('ascii.preset') || 'matrix',
   at: 0, tab: 'style', hist: [], fut: [], fmt: localStorage.getItem('ascii.fmt') || 'tgs', sound: true,
-  job: null, result: null, playing: false, scrubbing: false, avail: new Set(), frame: null, r: null, rkey: '', thumbs: {},
+  job: null, result: null, playing: false, scrubbing: false, avail: new Set(), frame: null, r: null, rkey: '', thumbs: {}, looks: loadLooks(),
 };
 const TABS = ['style', 'mode', 'chars', 'color', 'tune'];
 const MODE_UI = { shape: ['brain', 'Smart'], ramp: ['contrast', 'Tone'], edges: ['pencil-line', 'Outline'], braille: ['circle-dot', 'Braille'], blocks: ['grid-3x3', 'Blocks'], symbols: ['spline', 'Lines'] };
@@ -372,21 +372,28 @@ function renderPanel(animate = false, dir = '') {
   const p = $('#panel'), s = S.settings;
   let h = '';
   if (S.tab === 'style') {
-    h = `<div class="cards">${Object.entries(PRESETS).map(([k, [label, ps]]) => `
-      <button class="card press ${S.preset === k ? 'on' : ''}" data-act="preset" data-v="${k}">
-        <div class="thumb" style="background:${ps.bg === 'transparent' ? '#000' : (ps.bg || '#000')}"><img alt="" data-thumb="${k}"></div>
+    const card = (k, label, bg, extra = '') => `
+      <div class="card-wrap"><button class="card press ${S.preset === k ? 'on' : ''}" data-act="${k.startsWith('look:') ? 'look' : 'preset'}" data-v="${k}">
+        <div class="thumb" style="background:${bg === 'transparent' ? '#000' : (bg || '#000')}"><img alt="" data-thumb="${k}"></div>
         <span class="lbl">${esc(label)}</span><span class="tick">${ic('check')}</span>
-      </button>`).join('')}</div>`;
+      </button>${extra}</div>`;
+    h = `<div class="look-bar">
+        <button class="btn-soft press" data-act="surprise">${ic('dice-5')}Surprise me</button>
+        <button class="btn-soft press" data-act="savelook">${ic('bookmark')}Save look</button></div>` +
+      (S.looks.length ? sec('bookmark', 'Your looks', `<div class="cards">${S.looks.map(l => card('look:' + l.id, l.name, l.s.bg,
+        `<button class="card-x press" data-act="dellook" data-v="${l.id}" aria-label="Delete look">${ic('x')}</button>`)).join('')}</div>`) : '') +
+      (S.looks.length ? sec('palette', 'Presets', '') : '') +
+      `<div class="cards">${Object.entries(PRESETS).map(([k, [label, ps]]) => card(k, label, ps.bg)).join('')}</div>`;
   } else if (S.tab === 'mode') {
     h = `<div class="tiles">${Object.keys(MODE_UI).map(k => `
       <button class="tile press ${s.mode === k ? 'on' : ''}" data-act="mode" data-v="${k}">${ic(MODE_UI[k][0])}${MODE_UI[k][1]}</button>`).join('')}</div>`;
   } else if (S.tab === 'chars') {
     const dots = s.mode === 'braille' || s.mode === 'blocks', sym = s.mode === 'symbols';
     const known = Object.values(CHARSETS).some(c => c[1] === s.charset);
-    const sets = Object.entries(SYMBOL_SETS).map(([k, [label, list]]) => [k, label, list]);
+    const sets = Object.entries(SYMBOL_SETS).map(([k, [label, list, prev]]) => [k, label, list, prev]);
     if (s.custom_symbols) sets.push(['custom', 'Yours', s.custom_symbols]);
     h = `<div class="sec"><div class="sec-h">${ic('spline')}Line symbols</div><div class="symsets">
-        ${sets.map(([k, label, list]) => `<button class="symset press ${sym && s.sym_set === k ? 'on' : ''}" data-act="symset" data-v="${k}">${symPreview(list)}<span>${esc(label)}</span></button>`).join('')}
+        ${sets.map(([k, label, list, prev]) => `<button class="symset press ${sym && s.sym_set === k ? 'on' : ''}" data-act="symset" data-v="${k}">${symPreview(list, prev)}<span>${esc(label)}</span></button>`).join('')}
         <button class="symset add press" data-act="symimport">${ic('upload')}<span>JSON · SVG</span></button>
       </div></div>` +
       (sym ? slider('pen-line', 'sym_stroke', 0.03, 0.3, 0.01, s.sym_stroke) + slider('maximize', 'sym_size', 0.4, 1.2, 0.05, s.sym_size) +
@@ -432,8 +439,8 @@ function renderPanel(animate = false, dir = '') {
   $$('input[type=range]', p).forEach(paintRange);
   if (S.tab === 'style') loadThumbs();
 }
-function symPreview(list) {
-  const pick = list.length <= 5 ? list : [0, 0.25, 0.5, 0.75, 1].map(f => list[Math.round(f * (list.length - 1))]);
+function symPreview(list, idx) {
+  const pick = idx ? idx.map(i => list[i]) : list.length <= 5 ? list : [0, 0.25, 0.5, 0.75, 1].map(f => list[Math.round(f * (list.length - 1))]);
   const body = pick.map((sym, i) => sym.paths.map(p => {
     const v = p.closed ? [...p.vertices, p.vertices[0]] : p.vertices;
     return `<polyline points="${v.map(([x, y]) => `${(i * 2.4 + 1.2 + x * 0.9).toFixed(2)},${(1.2 + y * 0.9).toFixed(2)}`).join(' ')}"/>`;
@@ -462,6 +469,9 @@ function tog(key, icon, label) {
   return `<button class="tog press ${S.settings[key] ? 'on' : ''}" data-act="toggle" data-v="${key}">${ic(icon)}${label}</button>`;
 }
 
+function loadLooks() { try { const a = JSON.parse(localStorage.getItem('ascii.looks') || '[]'); return Array.isArray(a) ? a.filter(l => l && l.id && l.s).slice(0, 24) : []; } catch { return []; } }
+function saveLooks() { try { localStorage.setItem('ascii.looks', JSON.stringify(S.looks)); } catch { toast('Could not save', 'triangle-alert'); } }
+
 let thumbRun = 0;
 async function loadThumbs() {
   if (!S.frame) return;
@@ -471,7 +481,9 @@ async function loadThumbs() {
     if (!S.thumbs[k]) {
       await sleep(0);
       if (run !== thumbRun || S.tab !== 'style' || S.frame?.bmp !== bmp) return;
-      const st = { ...clean({ ...applyPreset(k, S.settings), cols: 44, out_width: 300 }), src_palette: S.src.info.palette };
+      const look = k.startsWith('look:') ? S.looks.find(l => 'look:' + l.id === k) : null;
+      if (k.startsWith('look:') && !look) continue;
+      const st = { ...clean({ ...(look ? applyLook(look.s, S.settings) : applyPreset(k, S.settings)), cols: 44, out_width: 300 }), src_palette: S.src.info.palette };
       const r = new Renderer(st, S.src.info.width, S.src.info.height);
       r.calibrate(bmp);
       const out = r.render(bmp, 0);
@@ -490,6 +502,14 @@ $('#panel').addEventListener('click', e => {
   const a = b.dataset.act, v = b.dataset.v, s = S.settings;
   haptic.tap();
   if (a === 'preset') { S.preset = v; set(applyPreset(v, s)); }
+  else if (a === 'look') { const l = S.looks.find(x => 'look:' + x.id === v); if (l) { S.preset = v; set(applyLook(l.s, s)); } }
+  else if (a === 'surprise') { S.preset = ''; set(randomLook(s)); }
+  else if (a === 'savelook') {
+    if (S.looks.length >= 24) return toast('Delete a look first', 'triangle-alert');
+    const id = Date.now().toString(36); S.looks.unshift({ id, name: 'Look ' + (S.looks.length + 1), s: lookOf(s) });
+    delete S.looks.at(0).s.src_palette; saveLooks(); S.preset = 'look:' + id; renderPanel(); toast('Look saved', 'bookmark');
+  }
+  else if (a === 'dellook') { S.looks = S.looks.filter(l => l.id !== v); delete S.thumbs['look:' + v]; saveLooks(); renderPanel(); toast('Look removed', 'x'); }
   else if (a === 'mode') set({ mode: v });
   else if (a === 'chars') set({ charset: CHARSETS[v][1], mode: ['braille', 'blocks', 'symbols'].includes(s.mode) ? 'ramp' : s.mode });
   else if (a === 'symset') set({ sym_set: v, mode: 'symbols' });
@@ -950,4 +970,4 @@ async function fetchSource(token) {
   }
 })();
 
-if (DEBUG) window.__ascii = { S, exportAs, available, openFile, Renderer, player: () => player, lottie: () => import('lottie-web/build/player/lottie_svg.js') };
+if (DEBUG) window.__ascii = { S, set, exportAs, available, openFile, Renderer, player: () => player, lottie: () => import('lottie-web/build/player/lottie_svg.js') };

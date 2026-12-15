@@ -52,6 +52,8 @@ export const PRESETS = {
   rainbow: P('Rainbow', { mode: 'ramp', charset: CHARSETS.classic[1], color_mode: 'rainbow', bg: '#000000', glow: 0.6 }),
   lines:   P('Linework', { mode: 'symbols', sym_set: 'lines', color_mode: 'original', bg: '#000000', glow: 0.35 }),
   inked:   P('Line letters', { mode: 'symbols', sym_set: 'letters', color_mode: 'solid', fg: '#e8e8e8', bg: '#17212b', glow: 0.2 }),
+  engrave: P('Engraving', { mode: 'symbols', sym_set: 'flow', sym_stroke: 0.15, sym_size: 0.96, color_mode: 'solid', fg: '#16110a', bg: '#f1e8d2', invert: true, glow: 0, stable: 0.5 }),
+  flowc:   P('Flow colour', { mode: 'symbols', sym_set: 'flow', sym_stroke: 0.15, sym_size: 0.96, color_mode: 'original', bg: '#000000', glow: 0.35, stable: 0.5 }),
   rain:    P('Digital rain', { mode: 'ramp', charset: CHARSETS.greek[1], color_mode: 'shaded', fg: '#00ff41', bg: '#000000', glow: 0.9 }),
 };
 
@@ -59,6 +61,31 @@ export const PRESETS = {
 export function applyPreset(key, cur) {
   const base = { invert: false, scanlines: false, contrast: 1, brightness: 0 };
   return { ...DEFAULTS, ...cur, ...base, ...PRESETS[key][1], cols: cur.cols, fps: cur.fps, max_seconds: cur.max_seconds };
+}
+
+/** The parts of a look worth keeping: everything about the style, nothing about size or timing. */
+const LOOK_DROP = ['cols', 'fps', 'max_seconds', 'out_width', 'src_palette'];
+export function lookOf(s) { const o = {}; for (const k in s) if (!LOOK_DROP.includes(k)) o[k] = s[k]; return o; }
+export function applyLook(look, cur) { return { ...cur, ...lookOf(clean({ ...DEFAULTS, ...look })), cols: cur.cols, fps: cur.fps, max_seconds: cur.max_seconds }; }
+
+/** "Surprise me": a random but good-looking combination (dark ink on light paper, contrasting neon on dark, true colour...). */
+export function randomLook(cur) {
+  const pick = a => a[Math.floor(Math.random() * a.length)];
+  const mode = pick(['shape', 'ramp', 'ramp', 'edges', 'braille', 'blocks', 'symbols', 'symbols']);
+  const set = pick(Object.keys(SYMBOL_SETS));
+  const charset = pick(Object.values(CHARSETS))[1];
+  const light = Math.random() < 0.22;
+  const hue = Math.floor(Math.random() * 360), hex = (h, s, l) => { s /= 100; l /= 100; const a = s * Math.min(l, 1 - l), f = n => { const k = (n + h / 30) % 12; return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, '0'); }; return '#' + f(0) + f(8) + f(4); };
+  const cm = pick(light ? ['solid', 'solid', 'original'] : ['solid', 'original', 'original', 'gradient', 'rainbow', 'shaded']);
+  return {
+    ...cur, mode, charset, sym_set: set, color_mode: cm,
+    sym_stroke: set === 'flow' ? 0.15 : 0.1, sym_size: set === 'flow' ? 0.96 : 0.85,
+    invert: light, scanlines: !light && Math.random() < 0.12, remove_bg: false,
+    fg: light ? hex(hue, 35, 14) : hex(hue, 100, 60), fg2: hex((hue + 140) % 360, 100, 62),
+    bg: light ? pick(['#f4ecd8', '#f1e8d2', '#ffffff', '#e8e4da']) : pick(['#000000', '#0b1020', '#120a00', '#17212b']),
+    glow: light ? 0 : pick([0, 0.3, 0.6, 0.9]), stable: 0.4,
+    contrast: 1, brightness: 0,
+  };
 }
 
 export function clean(s) {

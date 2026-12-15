@@ -6,7 +6,7 @@
 // braille 2x4 dots per cell, ordered dithering (stable in motion)
 // blocks  2x2 quadrant blocks
 import { hexRgb } from './settings.js';
-import { librarySymbols, weighted, drawSymbol } from './symbols.js';
+import { librarySymbols, weighted, drawSymbol, FLOW_BINS } from './symbols.js';
 
 export const FONT = 'AsciiMono';
 export const EDGE_CHARS = '|/_\\';
@@ -118,21 +118,27 @@ export function blockSet(size, bold) {
   });
 }
 
-/** Line-symbol set: stroked vector symbols in square cells, sorted light → heavy. */
+/** Rasterise symbols (in the given order) into one alpha mask per cell. Index 0 is empty. */
+function rasterSymbols(list, cell, stroke, size) {
+  const cw = cell, ch = cell, S = 3, big = canvas(cw * S, ch * S), b = big.getContext('2d');
+  const small = canvas(cw, ch), sx = small.getContext('2d', { willReadFrequently: true });
+  const masks = new Uint8Array((list.length + 1) * cw * ch);
+  list.forEach((sym, i) => {
+    b.clearRect(0, 0, cw * S, ch * S); b.strokeStyle = '#fff';
+    drawSymbol(b, sym, cw * S / 2, ch * S / 2, cw * S / 2 * size, Math.max(1, cw * S * stroke));
+    sx.clearRect(0, 0, cw, ch); sx.imageSmoothingEnabled = true; sx.imageSmoothingQuality = 'high'; sx.drawImage(big, 0, 0, cw, ch);
+    const d = sx.getImageData(0, 0, cw, ch).data;
+    for (let k = 0; k < cw * ch; k++) masks[(i + 1) * cw * ch + k] = d[k * 4 + 3];
+  });
+  return masks;
+}
+
+/** Line-symbol set: stroked vector symbols in square cells, sorted light -> heavy. */
 export function symbolSet(syms, cell, stroke, size) {
   const key = `y|${cell}|${stroke}|${size}|` + JSON.stringify(syms);
   return memo(key, () => {
     const list = weighted(syms, stroke, size);
-    const cw = cell, ch = cell, S = 3, big = canvas(cw * S, ch * S), b = big.getContext('2d');
-    const small = canvas(cw, ch), sx = small.getContext('2d', { willReadFrequently: true });
-    const masks = new Uint8Array((list.length + 1) * cw * ch);           // index 0 = empty
-    list.forEach((sym, i) => {
-      b.clearRect(0, 0, cw * S, ch * S); b.strokeStyle = '#fff';
-      drawSymbol(b, sym, cw * S / 2, ch * S / 2, cw * S / 2 * size, Math.max(1, cw * S * stroke));
-      sx.clearRect(0, 0, cw, ch); sx.imageSmoothingEnabled = true; sx.imageSmoothingQuality = 'high'; sx.drawImage(big, 0, 0, cw, ch);
-      const d = sx.getImageData(0, 0, cw, ch).data;
-      for (let k = 0; k < cw * ch; k++) masks[(i + 1) * cw * ch + k] = d[k * 4 + 3];
-    });
+    const masks = rasterSymbols(list, cell, stroke, size);
     const weights = Float32Array.from([0, ...list.map(x => x.weight)]);
     const lut = new Uint16Array(1024);
     for (let i = 0; i < 1024; i++) {
@@ -140,8 +146,15 @@ export function symbolSet(syms, cell, stroke, size) {
       for (let j = 1; j < weights.length; j++) { const d = Math.abs(v - weights[j]); if (d < bd) { bd = d; best = j; } }
       lut[i] = best;
     }
-    return { chars: [' ', ...list.map(x => x.name)], syms: list, masks, n: list.length + 1, cw, ch, weights, lut };
+    return { chars: [' ', ...list.map(x => x.name)], syms: list, masks, n: list.length + 1, cw: cell, ch: cell, weights, lut };
   });
+}
+
+/** Flow strokes keep their fixed layout (band * 8 + angle), so they are not sorted by weight. */
+export function flowSet(syms, cell, stroke, size) {
+  return memo(`f|${cell}|${stroke}|${size}`, () => ({
+    chars: [' ', ...syms.map(x => x.name)], syms, masks: rasterSymbols(syms, cell, stroke, size), n: syms.length + 1, cw: cell, ch: cell, flow: true,
+  }));
 }
 
 /* ------------------------------------------------------------------ sampling */
@@ -183,7 +196,8 @@ export class Renderer {
     this.fontSize = Math.max(6, Math.min(28, Math.round(s.out_width / (this.cols * 0.602))));
     if (s.mode === 'symbols') {
       const cell = Math.max(5, Math.min(40, Math.round(s.out_width / this.cols)));
-      this.gs = symbolSet(librarySymbols(s), cell, s.sym_stroke ?? 0.1, s.sym_size ?? 0.85);
+      this.gs = s.sym_set === 'flow' ? flowSet(librarySymbols(s), cell, s.sym_stroke ?? 0.1, s.sym_size ?? 0.85)
+        : symbolSet(librarySymbols(s), cell, s.sym_stroke ?? 0.1, s.sym_size ?? 0.85);
     } else if (s.mode === 'braille') this.gs = brailleSet(this.fontSize, s.bold);
     else if (s.mode === 'blocks') this.gs = blockSet(this.fontSize, s.bold);
     else this.gs = glyphSet(s.charset || ' #', this.fontSize, s.bold);
@@ -241,6 +255,46 @@ export class Renderer {
       const p = (96 - 26 * this.s.edge_sensitivity) / 100;
       this.edgeThr = Math.max(0.015, sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]);
     }
+  }
+
+  /** Local texture direction per cell (structure tensor): angle in 1/8-turn bins (0..8) and how sure it is (0..1). */
+  orient(src) {
+    const C = this.cols, R = this.rows, K = 4, W = C * K, H = R * K;
+    const sm = sample(src, W, H);
+    const hasA = sm.a.some(v => v < 0.99);
+    let L = new Float32Array(W * H);
+    for (let i = 0; i < L.length; i++) L[i] = this.tone(luma(sm.r[i], sm.g[i], sm.b[i])) * (hasA ? (sm.a[i] > 0.4 ? 1 : 0) : 1);
+    const k = [0.0545, 0.2442, 0.4026, 0.2442, 0.0545], T = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let a = 0; for (let j = -2; j <= 2; j++) a += k[j + 2] * L[y * W + Math.min(W - 1, Math.max(0, x + j))]; T[y * W + x] = a;
+    }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let a = 0; for (let j = -2; j <= 2; j++) a += k[j + 2] * T[Math.min(H - 1, Math.max(0, y + j)) * W + x]; L[y * W + x] = a;
+    }
+    const at = (x, y) => L[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))];
+    const jxx = new Float32Array(C * R), jyy = new Float32Array(C * R), jxy = new Float32Array(C * R);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) / 8;
+      const gy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) / 8;
+      const c = ((y / K) | 0) * C + ((x / K) | 0);
+      jxx[c] += gx * gx; jyy[c] += gy * gy; jxy[c] += gx * gy;
+    }
+    // pool the tensor over the neighbouring cells (1-2-1 both ways) so direction is read from a window, not 16 noisy pixels
+    for (const J of [jxx, jyy, jxy]) {
+      const T2 = new Float32Array(C * R);
+      for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) T2[r * C + c] = J[r * C + Math.max(0, c - 1)] + 2 * J[r * C + c] + J[r * C + Math.min(C - 1, c + 1)];
+      for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) J[r * C + c] = (T2[Math.max(0, r - 1) * C + c] + 2 * T2[r * C + c] + T2[Math.min(R - 1, r + 1) * C + c]) / 16;
+    }
+    const ang = new Float32Array(C * R), coh = new Float32Array(C * R), nrm = 1 / (K * K);
+    for (let i = 0; i < C * R; i++) {
+      const tr = jxx[i] + jyy[i];
+      if (tr * nrm < 0.00004) continue;                                    // flat: no direction
+      coh[i] = Math.hypot(jxx[i] - jyy[i], 2 * jxy[i]) / tr;
+      let th = 0.5 * Math.atan2(2 * jxy[i], jxx[i] - jyy[i]) + Math.PI / 2;  // strokes run along the texture, across the gradient
+      th = ((th % Math.PI) + Math.PI) % Math.PI;
+      ang[i] = th / (Math.PI / FLOW_BINS);
+    }
+    return { ang, coh };
   }
 
   edgeField(src) {
@@ -316,6 +370,19 @@ export class Renderer {
             if (d <= bd + 0.06 * this.stable + bd * 0.5 * this.stable) best = pg;
           }
           idx[r * C + c] = best;
+        }
+      } else if (s.mode === 'symbols' && gs.flow) {
+        const o = this.orient(src), st = this.stable, TH = [0.12, 0.35, 0.65], h = 0.06 * st, B = FLOW_BINS;
+        for (let i = 0; i < n; i++) {
+          const v = cl[i] * (hasA ? Math.min(1, cell.a[i] * 1.15) : 1);
+          const pi = this.hasPrev ? this.pIdx[i] : 0;
+          const pStroke = pi >= 1 && pi <= 4 * B, pb = pStroke ? (pi - 1) >> 3 : pi > 4 * B ? pi - 4 * B - 1 : -1;
+          let band = 0; for (let k = 0; k < 3; k++) if (v > TH[k] + (pb > k ? -h : h)) band = k + 1;
+          if (o.coh[i] > (pStroke ? 0.2 : 0.3)) {
+            let bin = Math.round(o.ang[i]) % B;
+            if (pStroke) { const pbin = (pi - 1) & 7, d = Math.abs(o.ang[i] - pbin), cd = Math.min(d, B - d); if (cd < 0.5 + 0.9 * st) bin = pbin; }
+            idx[i] = 1 + band * B + bin;
+          } else idx[i] = 4 * B + 1 + band;
         }
       } else if (s.mode === 'symbols') {
         const W = gs.weights, lut = gs.lut, keep = 0.1 * this.stable;

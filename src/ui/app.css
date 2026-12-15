@@ -445,3 +445,12 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
 .symset.add { color: var(--muted); border: 1.5px dashed var(--surface-3); background: none; }
 .symset.add i[data-i] { width: 24px; height: 26px; }
 .symset span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* looks: surprise / save, and the user's own saved cards */
+.look-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.btn-soft { display: flex; align-items: center; justify-content: center; gap: 8px; height: 46px; border-radius: 16px; background: var(--surface); font-size: 14px; font-weight: 600; }
+.btn-soft i[data-i] { width: 18px; height: 18px; }
+.card-wrap { position: relative; }
+.card-wrap .card { display: block; width: 100%; }
+.card-x { position: absolute; top: 8px; left: 8px; width: 26px; height: 26px; border-radius: 999px; display: grid; place-items: center; background: rgba(0,0,0,.55); color: #fff; backdrop-filter: blur(8px); }
+.card-x i[data-i] { width: 14px; height: 14px; }
