@@ -8,6 +8,19 @@ leave the device until you send them to the chat. Runs on **Telegram Serverless*
 * The bot only does two things: `/start` opens the studio, and it **delivers** finished files to the chat.
   Users can also **send the bot a sticker / GIF / video**, and it replies with *Open in studio*.
 
+## The editor, in four questions
+The editor has four tabs, each answering one question, and a fixed-height panel so nothing needs scrolling:
+
+| Tab | Question | What is in it |
+|---|---|---|
+| **Look** | How should it look? | Presets, your saved looks, *Surprise me*, *Save this look* (two-row swipe strip) |
+| **Draw** | What is it drawn with? | Smart / Tone / Outline / Braille / Blocks / Lines, then only the options of that kind (letter sets, symbol sets, outline sensitivity, dither) |
+| **Color** | Which colours? | Colour mode, ink swatches (From / To for Duo), paper, *Hide dark* |
+| **Tune** | How much? | Tap a control (Detail, Contrast, Light, Glow, Smooth, Speed, Length, Life...), get one slider with - / + and reset. Only controls that apply to the file are listed |
+
+On the picture itself: **swipe** to flip through looks, **hold** to compare with the original, **double-tap** to
+play / pause, and a **Life** chip on photos.
+
 ## Formats
 **In:** MP4 · MOV · MKV · WEBM (incl. VP9 alpha / video stickers) · GIF · WebP · APNG · PNG/JPG ·
 **TGS** · **Lottie JSON** · **dotLottie**

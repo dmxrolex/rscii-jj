@@ -99,10 +99,10 @@ function loader(text, p = null) {
 const LS = 'ascii.settings.v4';
 const S = {
   src: null, base: null, lifeKey: '', name: '', settings: null, preset: localStorage.getItem('ascii.preset') || 'matrix',
-  at: 0, tab: 'style', hist: [], fut: [], fmt: localStorage.getItem('ascii.fmt') || 'tgs', sound: true,
+  at: 0, tab: 'look', knob: 'cols', ctarget: 'fg', own: false, hist: [], fut: [], fmt: localStorage.getItem('ascii.fmt') || 'tgs', sound: true,
   job: null, result: null, playing: false, scrubbing: false, avail: new Set(), frame: null, r: null, rkey: '', thumbs: {}, looks: loadLooks(),
 };
-const TABS = ['style', 'mode', 'chars', 'color', 'tune'];
+const TABS = ['look', 'draw', 'color', 'tune'];
 const MODE_UI = { shape: ['brain', 'Smart'], ramp: ['contrast', 'Tone'], edges: ['pencil-line', 'Outline'], braille: ['circle-dot', 'Braille'], blocks: ['grid-3x3', 'Blocks'], symbols: ['spline', 'Lines'] };
 const CMODE_UI = { solid: ['droplet', 'One'], shaded: ['sun', 'Shade'], original: ['image', 'Real'], gradient: ['blend', 'Duo'], rainbow: ['rainbow', 'Rainbow'] };
 const GROUP_IC = { video: 'film', tg: 'tg', image: 'image', vector: 'braces', code: 'code', audio: 'music' };
@@ -162,7 +162,7 @@ async function showEditor() {
   $('#scrubRow').hidden = still;
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
   S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
-  syncStage(); syncUndo(); renderQuick(); selectTab(S.tab, true); requestPreview();
+  syncStage(); syncUndo(); renderQuick(); selectTab(S.tab, true); requestPreview(); showHint();
   buildFrameCache().then(() => { if (!S.playing) requestPreview(); });
   S.avail = await available(S.src.info);
   T.back.show(true);
@@ -233,7 +233,7 @@ async function syncLife() {
   S.lifeKey = key;
   S.src = key ? lifeSource(S.base, lifeParams()) : S.base;
   stopPlay();
-  $('#scrubRow').hidden = !dur();
+  $('#scrubRow').hidden = !dur(); syncStage();
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
   S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
   renderPanel(false); renderQuick(); requestPreview();
@@ -261,7 +261,7 @@ async function doPreview() {
       const r = renderer(S.frame.bmp);
       r.resetStability();                     // a still preview shows the exact frame
       draw(r.render(S.frame.bmp, t * S.settings.fps));
-      if (S.tab === 'style' && !S.scrubbing) loadThumbs();
+      if (S.tab === 'look' && !S.scrubbing) loadThumbs();
     } while (pvAgain);
   } catch (e) { fail(e, 'preview'); }
   finally { clearTimeout(slow); pvBusy = false; $('#busy').hidden = true; $('#pv').classList.remove('dim'); }
@@ -317,12 +317,14 @@ function togglePlay(quiet) {
 function stopPlay() { if (S.playing) togglePlay(true); }
 
 function syncStage() {
-  const st = $('#stage');
+  const st = $('#stage'), box = $('#stageBox'), wrap = box.parentElement, tr = $('#scrubRow');
   st.classList.toggle('checker', S.settings.bg === 'transparent');
-  if (S.src && innerWidth < 900) {
-    const ar = S.src.info.width / S.src.info.height, w = st.clientWidth || innerWidth - 24;
-    st.style.height = `${Math.round(Math.min(innerHeight * 0.46, Math.max(w / ar, innerHeight * 0.26)))}px`;
-  } else st.style.height = '';
+  if (!S.src) return;
+  const cs = getComputedStyle(wrap), W = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const H = wrap.clientHeight - (tr.hidden ? 0 : tr.offsetHeight), ar = S.src.info.width / S.src.info.height;
+  if (W <= 0 || H <= 0) return;
+  const w = Math.min(W, H * ar), h = Math.round(w / ar);
+  st.style.width = Math.round(w) + 'px'; st.style.height = h + 'px'; box.style.height = h + 'px';
 }
 function compare(on) {
   const o = $('#orig'), b = $('#compare');
@@ -336,44 +338,45 @@ function compare(on) {
 }
 function paintRange(r) { r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'); }
 
-/* ============================================================ quick colour strip */
-function renderQuick() {
-  const s = S.settings, q = $('#quick');
-  const solidSel = ['solid', 'shaded', 'gradient'].includes(s.color_mode) ? s.fg.toLowerCase() : null;
-  const custom = solidSel && !PALETTE.some(p => p[1] === solidSel);
-  q.innerHTML = `
-    <button class="q-sw real press ${s.color_mode === 'original' ? 'on' : ''}" data-q="real" aria-label="Real colours"></button>
-    ${PALETTE.map(([n, hex]) => `<button class="q-sw press ${solidSel === hex ? 'on' : ''}" style="background:${hex}" data-q="fg" data-v="${hex}" aria-label="${esc(n)}"></button>`).join('')}
-    <label class="q-sw pick press ${custom ? 'on' : ''}" ${custom ? `style="background:${s.fg}"` : ''} aria-label="Custom colour">${custom ? '' : ic('pipette')}<input type="color" data-qpick="fg" value="${s.fg}"></label>
-    <span class="q-sep"></span>
-    ${baseStill() ? `<button class="q-pill press ${s.life !== 'off' ? 'on' : ''}" data-q="life">${ic('wind')}Life</button>` : ''}
-    <button class="q-pill press ${s.color_mode === 'rainbow' ? 'on' : ''}" data-q="rainbow">${ic('rainbow')}Rainbow</button>
-    <button class="q-pill press ${s.bg === 'transparent' ? 'on' : ''}" data-q="clear">${ic('square-dashed')}Clear bg</button>
-    <button class="q-pill press ${s.glow > 0 ? 'on' : ''}" data-q="glow">${ic('sparkles')}Glow</button>`;
-  hydrate(q);
+/* ============================================================ stage: life chip, gestures */
+function renderQuick() {                                  // the one control that lives on the picture itself
+  const c = $('#lifeChip'), on = baseStill();
+  c.hidden = !on; if (!on) return;
+  c.classList.toggle('on', S.settings.life !== 'off');
+  c.querySelector('span').textContent = S.settings.life === 'off' ? 'Make it move' : LIFE_STYLES[S.settings.life];
 }
-$('#quick').addEventListener('click', e => {
-  const b = e.target.closest('[data-q]'); if (!b) return;
-  haptic.tap();
-  const s = S.settings, q = b.dataset.q;
-  if (q === 'real') set({ color_mode: 'original' });
-  else if (q === 'fg') set({ fg: b.dataset.v, color_mode: ['original', 'rainbow'].includes(s.color_mode) ? 'solid' : s.color_mode });
-  else if (q === 'life') set({ life: s.life === 'off' ? 'sway' : 'off' });
-  else if (q === 'rainbow') set({ color_mode: s.color_mode === 'rainbow' ? 'solid' : 'rainbow' });
-  else if (q === 'clear') set({ bg: s.bg === 'transparent' ? (S.lastBg || '#000000') : 'transparent' }), S.lastBg = s.bg !== 'transparent' ? s.bg : S.lastBg;
-  else if (q === 'glow') set({ glow: s.glow > 0 ? 0 : 0.6 });
-});
-$('#quick').addEventListener('input', e => {
-  if (!e.target.dataset.qpick) return;
-  if (!e.target._snap) e.target._snap = JSON.stringify(S.settings);
-  S.settings = { ...S.settings, fg: e.target.value, color_mode: ['original', 'rainbow'].includes(S.settings.color_mode) ? 'solid' : S.settings.color_mode };
-  requestPreview();
-});
-$('#quick').addEventListener('change', e => {
-  if (!e.target.dataset.qpick) return;
-  S.hist.push(e.target._snap || JSON.stringify(S.settings)); S.fut = []; e.target._snap = null;
-  saveSettings(); syncUndo(); renderQuick(); renderPanel(false);
-});
+$('#lifeChip').addEventListener('click', () => { haptic.tap(); set({ life: S.settings.life === 'off' ? 'sway' : 'off' }); });
+
+/* swipe the picture to flip through looks, hold it to see the original, double-tap to play / pause */
+(() => {
+  const st = $('#stage'); let d = null, holdT, lastTap = 0;
+  st.addEventListener('pointerdown', e => {
+    if (e.target.closest('button')) return;
+    d = { x: e.clientX, y: e.clientY, id: e.pointerId, moved: false, held: false };
+    holdT = setTimeout(() => { if (d && !d.moved) { d.held = true; compare(true); } }, 320);
+  });
+  st.addEventListener('pointermove', e => {
+    if (!d || d.held) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) { d.moved = true; clearTimeout(holdT); }
+  });
+  const end = e => {
+    if (!d) return; clearTimeout(holdT);
+    const dx = e.clientX - d.x, dy = e.clientY - d.y, was = d; d = null;
+    if (was.held) { compare(false); return; }
+    if (e.type === 'pointercancel') return;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) { flip(dx < 0 ? 1 : -1); localStorage.setItem('ascii.hint', '9'); $('#hint').hidden = true; }
+    else if (!was.moved) { const now = Date.now(); if (now - lastTap < 320 && dur()) { togglePlay(); lastTap = 0; } else lastTap = now; }
+  };
+  st.addEventListener('pointerup', end); st.addEventListener('pointercancel', end);
+  st.addEventListener('contextmenu', e => e.preventDefault());
+})();
+function showHint() {
+  const n = +localStorage.getItem('ascii.hint') || 0; if (n >= 3) return;
+  localStorage.setItem('ascii.hint', n + 1);
+  const h = $('#hint'); h.hidden = false; h.classList.remove('out'); void h.offsetWidth;
+  setTimeout(() => h.classList.add('out'), 3800); setTimeout(() => { h.hidden = true; }, 4300);
+}
 
 /* ============================================================ tabs */
 function selectTab(tab, instant) {
@@ -391,81 +394,119 @@ function selectTab(tab, instant) {
 addEventListener('resize', () => { if (!$('#editor').hidden) { selectTab(S.tab, true); syncStage(); } });
 
 const sec = (icon, title, body) => `<div class="sec"><div class="sec-h">${ic(icon)}${title}</div>${body}</div>`;
+const lab = (t, right = '') => `<div class="lab"><span>${t}</span>${right}</div>`;
+
+/* one control at a time: tap a tile, get one slider. Only the controls that make sense for this file are listed. */
+const KNOBS = {
+  cols: ['ruler', 'Detail', 16, 200, 2], contrast: ['contrast', 'Contrast', 0.4, 2.5, 0.05], brightness: ['sun', 'Light', -0.5, 0.5, 0.02],
+  glow: ['sparkles', 'Glow', 0, 1.5, 0.05], stable: ['waves', 'Smooth', 0, 1, 0.05], fps: ['gauge', 'Speed', 4, 60, 1],
+  max_seconds: ['timer', 'Length', 1, 30, 1], edge_sensitivity: ['pencil-line', 'Edges', 0, 1, 0.05],
+  life_amount: ['wind', 'Move', 0.1, 1, 0.05], life_secs: ['repeat', 'Loop', 2, 6, 1],
+};
+function knobList() {
+  const s = S.settings, still = baseStill(), k = ['cols', 'contrast', 'brightness', 'glow'];
+  if (s.mode === 'edges') k.push('edge_sensitivity');
+  if (still) { k.push('life'); if (s.life !== 'off') k.push('life_amount', 'life_secs'); }
+  else if (dur()) k.push('stable', 'fps', 'max_seconds');
+  return k;
+}
+const knobVal = (k, v) => k === 'life' ? (S.settings.life === 'off' ? 'Off' : LIFE_STYLES[S.settings.life]) : SLIDE_UI[k](v).replace(' cols', '');
+const lookKeys = () => [...S.looks.map(l => 'look:' + l.id), ...Object.keys(PRESETS)];
+function pickLook(k, dir = 0) {
+  if (k.startsWith('look:')) { const l = S.looks.find(x => 'look:' + x.id === k); if (!l) return; S.preset = k; set(applyLook(l.s, S.settings)); flash(l.name, dir); }
+  else { S.preset = k; set(applyPreset(k, S.settings)); flash(PRESETS[k][0], dir); }
+}
+function flip(dir) {
+  const ks = lookKeys(), i = ks.indexOf(S.preset), n = i < 0 ? (dir > 0 ? 0 : ks.length - 1) : (i + dir + ks.length) % ks.length;
+  haptic.soft(); pickLook(ks[n], dir);
+}
+let flashT;
+function flash(text, dir = 0) {
+  const f = $('#flash'); f.textContent = text; f.hidden = false; f.classList.remove('in'); void f.offsetWidth;
+  f.style.setProperty('--dx', dir * 18 + 'px'); f.classList.add('in');
+  clearTimeout(flashT); flashT = setTimeout(() => { f.hidden = true; }, 1100);
+}
 
 function renderPanel(animate = false, dir = '') {
   const p = $('#panel'), s = S.settings;
+  const keep = {}; $$('[data-keep]', p).forEach(e => { keep[e.dataset.keep] = e.scrollLeft; });
   let h = '';
-  if (S.tab === 'style') {
+  if (S.tab === 'look') {
     const card = (k, label, bg, extra = '') => `
       <div class="card-wrap"><button class="card press ${S.preset === k ? 'on' : ''}" data-act="${k.startsWith('look:') ? 'look' : 'preset'}" data-v="${k}">
         <div class="thumb" style="background:${bg === 'transparent' ? '#000' : (bg || '#000')}"><img alt="" data-thumb="${k}"></div>
-        <span class="lbl">${esc(label)}</span><span class="tick">${ic('check')}</span>
+        <span class="lbl">${k.startsWith('look:') ? ic('bookmark') : ''}${esc(label)}</span>
       </button>${extra}</div>`;
     h = `<div class="look-bar">
-        <button class="btn-soft press" data-act="surprise">${ic('dice-5')}Surprise me</button>
-        <button class="btn-soft press" data-act="savelook">${ic('bookmark')}Save look</button></div>` +
-      (S.looks.length ? sec('bookmark', 'Your looks', `<div class="cards">${S.looks.map(l => card('look:' + l.id, l.name, l.s.bg,
-        `<button class="card-x press" data-act="dellook" data-v="${l.id}" aria-label="Delete look">${ic('x')}</button>`)).join('')}</div>`) : '') +
-      (S.looks.length ? sec('palette', 'Presets', '') : '') +
-      `<div class="cards">${Object.entries(PRESETS).map(([k, [label, ps]]) => card(k, label, ps.bg)).join('')}</div>`;
-  } else if (S.tab === 'mode') {
-    h = `<div class="tiles">${Object.keys(MODE_UI).map(k => `
-      <button class="tile press ${s.mode === k ? 'on' : ''}" data-act="mode" data-v="${k}">${ic(MODE_UI[k][0])}${MODE_UI[k][1]}</button>`).join('')}</div>`;
-  } else if (S.tab === 'chars') {
-    const dots = s.mode === 'braille' || s.mode === 'blocks', sym = s.mode === 'symbols';
+        <button class="lbtn press" data-act="surprise">${ic('dice-5')}Surprise me</button>
+        <button class="lbtn press" data-act="savelook">${ic('bookmark')}Save this look</button></div>
+      <div class="strip2" data-keep="look">${S.looks.map(l => card('look:' + l.id, l.name, l.s.bg,
+        `<button class="card-x press" data-act="dellook" data-v="${l.id}" aria-label="Delete look">${ic('x')}</button>`)).join('')}
+        ${Object.entries(PRESETS).map(([k, [label, ps]]) => card(k, label, ps.bg)).join('')}</div>`;
+  } else if (S.tab === 'draw') {
+    const dots = s.mode === 'braille' || s.mode === 'blocks', sym = s.mode === 'symbols', txt = s.mode === 'shape' || s.mode === 'ramp';
     const known = Object.values(CHARSETS).some(c => c[1] === s.charset);
-    const sets = Object.entries(SYMBOL_SETS).map(([k, [label, list, prev]]) => [k, label, list, prev]);
-    if (s.custom_symbols) sets.push(['custom', 'Yours', s.custom_symbols]);
-    h = `<div class="sec"><div class="sec-h">${ic('spline')}Line symbols</div><div class="symsets">
-        ${sets.map(([k, label, list, prev]) => `<button class="symset press ${sym && s.sym_set === k ? 'on' : ''}" data-act="symset" data-v="${k}">${symPreview(list, prev)}<span>${esc(label)}</span></button>`).join('')}
-        <button class="symset add press" data-act="symimport">${ic('upload')}<span>JSON · SVG</span></button>
-      </div></div>` +
-      (sym ? slider('pen-line', 'sym_stroke', 0.03, 0.3, 0.01, s.sym_stroke) + slider('maximize', 'sym_size', 0.4, 1.2, 0.05, s.sym_size) +
-        `<button class="btn ghost wide press" data-act="symexport">${ic('download')}<span>library.json</span></button>` : '') +
-      `<div class="sec"><div class="sec-h">${ic('type')}Letters</div>` +
-      (dots ? `<div class="note">${ic('circle-dot')}<span>${MODE_UI[s.mode][1]} draws its own dots. Pick letters to switch.</span></div>` : '') +
-      `<div class="chips">${Object.entries(CHARSETS).map(([k, [label, chars]]) => {
-        const smp = chars.replace(/\s/g, '');
-        const show = smp.length > 12 ? smp.slice(0, 11) + '…' : smp;
-        return `<button class="chip press ${!dots && !sym && s.charset === chars ? 'on' : ''}" data-act="chars" data-v="${k}" title="${esc(label)}">${esc(show)}</button>`;
-      }).join('')}</div>
-      <div class="field"><input id="custom" maxlength="96" placeholder="Your letters" value="${!known ? esc(s.charset.trim()) : ''}" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button class="icon-btn press" data-act="custom" aria-label="Apply">${ic('check')}</button></div></div>`;
+    h = lab('Drawn with') + `<div class="modes">${Object.keys(MODE_UI).map(k => `
+      <button class="mode press ${s.mode === k ? 'on' : ''}" data-act="mode" data-v="${k}">${ic(MODE_UI[k][0])}<b>${MODE_UI[k][1]}</b></button>`).join('')}</div>`;
+    if (txt && S.own) {
+      h += lab('Your letters') + `<div class="field"><input id="custom" maxlength="96" placeholder="Type any letters" value="${!known ? esc(s.charset.trim()) : ''}" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="icon-btn press" data-act="custom" aria-label="Apply">${ic('check')}</button></div>`;
+    } else if (txt) {
+      h += lab('Letters') + `<div class="strip" data-keep="chars">${Object.entries(CHARSETS).map(([k, [label, chars]]) => {
+        const smp = chars.replace(/\s/g, ''), show = smp.length > 10 ? smp.slice(0, 9) + '…' : smp;
+        return `<button class="chip press ${s.charset === chars ? 'on' : ''}" data-act="chars" data-v="${k}" title="${esc(label)}">${esc(show)}</button>`;
+      }).join('')}<button class="chip press own ${!known ? 'on' : ''}" data-act="own">${ic('pen-line')}Own</button></div>`;
+    } else if (sym) {
+      const sets = Object.entries(SYMBOL_SETS).map(([k, [label, list, prev]]) => [k, label, list, prev]);
+      if (s.custom_symbols) sets.push(['custom', 'Yours', s.custom_symbols]);
+      h += lab('Symbols', s.custom_symbols ? `<button class="lab-btn press" data-act="symexport">${ic('download')}Save</button>` : '') +
+        `<div class="strip" data-keep="sym">${sets.map(([k, label, list, prev]) => `<button class="symset press ${s.sym_set === k ? 'on' : ''}" data-act="symset" data-v="${k}">${symPreview(list, prev)}<span>${esc(label)}</span></button>`).join('')}
+        <button class="symset add press" data-act="symimport">${ic('upload')}<span>Import</span></button></div>` +
+        `<div class="pair">${slider('pen-line', 'sym_stroke', 0.03, 0.3, 0.01, s.sym_stroke)}${slider('maximize', 'sym_size', 0.4, 1.2, 0.05, s.sym_size)}</div>`;
+    } else if (s.mode === 'edges') {
+      h += lab('Outline') + slider('pencil-line', 'edge_sensitivity', 0, 1, 0.05, s.edge_sensitivity);
+    } else if (dots) {
+      h += lab(MODE_UI[s.mode][1]) + `<div class="strip"><button class="chip press ${s.dither ? 'on' : ''}" data-act="toggle" data-v="dither">${ic('grid-3x3')}Dither</button>
+        <span class="hint-line">Draws its own dots, no letters needed</span></div>`;
+    }
   } else if (S.tab === 'color') {
-    const keys = Object.keys(CMODE_UI), i = keys.indexOf(s.color_mode);
-    h = `<div class="sec"><div class="seg" style="grid-template-columns:repeat(${keys.length},1fr)">
+    const keys = Object.keys(CMODE_UI), i = keys.indexOf(s.color_mode), duo = s.color_mode === 'gradient';
+    const tgt = duo && S.ctarget === 'fg2' ? 'fg2' : 'fg', cur = (s[tgt] || '').toLowerCase();
+    const own = s.color_mode === 'original' || s.color_mode === 'rainbow';
+    h = `<div class="seg" style="grid-template-columns:repeat(${keys.length},1fr)">
           <span class="seg-thumb" style="width:calc((100% - 8px)/${keys.length});transform:translateX(${i * 100}%)"></span>
-          ${keys.map(k => `<button class="press ${k === s.color_mode ? 'on' : ''}" data-act="cmode" data-v="${k}">${ic(CMODE_UI[k][0])}${CMODE_UI[k][1]}</button>`).join('')}
-        </div></div>` +
-      (s.color_mode === 'gradient' ? sec('sun', 'Light', swatches('fg2', s.fg2)) : '') +
-      sec('paint-bucket', 'Background', `<div class="swatches">${BACKGROUNDS.map(([name, hex]) => hex === 'transparent'
+          ${keys.map(k => `<button class="press ${k === s.color_mode ? 'on' : ''}" data-act="cmode" data-v="${k}">${ic(CMODE_UI[k][0])}${CMODE_UI[k][1]}</button>`).join('')}</div>` +
+      lab('Ink', duo ? `<span class="mini-seg"><button class="press ${tgt === 'fg' ? 'on' : ''}" data-act="ctarget" data-v="fg">From</button><button class="press ${tgt === 'fg2' ? 'on' : ''}" data-act="ctarget" data-v="fg2">To</button></span>` : '') +
+      (own ? `<div class="hint-row">${ic(s.color_mode === 'rainbow' ? 'rainbow' : 'image')}<span>${s.color_mode === 'rainbow' ? 'Colours cycle across the picture' : 'Uses the picture’s own colours'}</span></div>`
+        : `<div class="strip swr" data-keep="ink">${PALETTE.map(([n, hex]) => `<button class="sw press ${cur === hex ? 'on' : ''}" style="background:${hex}" data-act="${tgt}" data-v="${hex}" aria-label="${esc(n)}"></button>`).join('')}${picker(tgt, PALETTE.some(x => x[1] === cur) ? null : s[tgt])}</div>`) +
+      lab('Paper', `<button class="lab-btn press ${s.remove_bg ? 'on' : ''}" data-act="toggle" data-v="remove_bg">${ic('moon')}Hide dark</button>`) +
+      `<div class="strip swr">${BACKGROUNDS.map(([name, hex]) => hex === 'transparent'
         ? `<button class="sw checker press ${s.bg === 'transparent' ? 'on' : ''}" data-act="bg" data-v="transparent" aria-label="Transparent"></button>`
         : `<button class="sw press ${s.bg.toLowerCase() === hex ? 'on' : ''}" style="background:${hex}" data-act="bg" data-v="${hex}" aria-label="${esc(name)}"></button>`).join('')}
-        ${picker('bg', BACKGROUNDS.some(b => b[1] === s.bg.toLowerCase()) ? null : s.bg)}</div>`) +
-      `<div class="switch-row">${ic('moon')}<span>Hide dark</span><button class="switch ${s.remove_bg ? 'on' : ''}" data-act="toggle" data-v="remove_bg" aria-label="Hide dark areas"></button></div>`;
+        ${picker('bg', BACKGROUNDS.some(b => b[1] === s.bg.toLowerCase()) ? null : s.bg)}</div>`;
   } else if (S.tab === 'tune') {
-    const still = baseStill(), lifeOn = s.life !== 'off';
-    h = (still ? sec('wind', 'Life', `<div class="chips">${['off', ...Object.keys(LIFE_STYLES)].map(k =>
-          `<button class="chip press ${s.life === k ? 'on' : ''}" data-act="life" data-v="${k}">${k === 'off' ? 'Still' : LIFE_STYLES[k]}</button>`).join('')}</div>` +
-        (lifeOn ? slider('wind', 'life_amount', 0.1, 1, 0.05, s.life_amount) + slider('timer', 'life_secs', 2, 6, 1, s.life_secs) +
-          `<div class="note">${ic('repeat')}<span>Loops with no seam. Stickers use the first 3 s.</span></div>` : '')) : '') +
-      slider('ruler', 'cols', 16, 200, 2, s.cols) +
-      slider('sparkles', 'glow', 0, 1.5, 0.05, s.glow) +
-      slider('contrast', 'contrast', 0.4, 2.5, 0.05, s.contrast) +
-      slider('sun', 'brightness', -0.5, 0.5, 0.02, s.brightness) +
-      slider('waves', 'stable', 0, 1, 0.05, s.stable) +
-      (s.mode === 'edges' ? slider('pencil-line', 'edge_sensitivity', 0, 1, 0.05, s.edge_sensitivity) : '') +
-      slider('gauge', 'fps', 4, 60, 1, s.fps) +
-      (dur() && !still ? slider('timer', 'max_seconds', 1, 30, 1, s.max_seconds) : '') +
-      `<div class="sec" style="margin-top:14px"><div class="toggles">
-        ${tog('invert', 'contrast', 'Invert')}${tog('scanlines', 'scan-line', 'CRT')}${tog('bold', 'bold', 'Bold')}
-        ${['braille', 'blocks'].includes(s.mode) ? tog('dither', 'grid-3x3', 'Dither') : ''}
-      </div></div>
-      <button class="btn tonal wide press" data-act="reset">${ic('rotate-ccw')}<span>Reset</span></button>`;
+    const ks = knobList(); if (!ks.includes(S.knob)) S.knob = ks[0];
+    const k = S.knob, d = KNOBS[k];
+    h = `<div class="knobs">${ks.map(x => `<button class="knob press ${x === k ? 'on' : ''}" data-act="knob" data-v="${x}" data-knob="${x}">
+        ${ic(x === 'life' ? 'wind' : KNOBS[x][0])}<b>${x === 'life' ? 'Life' : KNOBS[x][1]}</b><em class="kv">${knobVal(x, s[x])}</em></button>`).join('')}</div>`;
+    if (k === 'life') {
+      h += `<div class="dial"><div class="strip" style="padding:0">${['off', ...Object.keys(LIFE_STYLES)].map(x =>
+        `<button class="chip press ${s.life === x ? 'on' : ''}" data-act="life" data-v="${x}">${x === 'off' ? 'Still' : LIFE_STYLES[x]}</button>`).join('')}</div>
+        <div class="hint-line">Turns the photo into a loop that repeats with no seam</div></div>`;
+    } else {
+      const val = s[k], def = DEFAULTS[k], dirty = def !== undefined && Math.abs(val - def) > 1e-6;
+      h += `<div class="dial" data-dial><div class="dial-r"><button class="step press" data-act="nudge" data-v="-1" aria-label="Less">${ic('minus')}</button>
+          <input type="range" min="${d[2]}" max="${d[3]}" step="${d[4]}" value="${val}" data-slide="${k}" aria-label="${d[1]}">
+          <button class="step press" data-act="nudge" data-v="1" aria-label="More">${ic('plus')}</button><output>${SLIDE_UI[k](val)}</output>
+          <button class="lab-btn press ${dirty ? '' : 'off'}" data-act="knobreset" aria-label="Reset">${ic('rotate-ccw')}</button></div></div>`;
+    }
+    h += `<div class="flags">${tog('invert', 'contrast', 'Invert')}${tog('scanlines', 'scan-line', 'CRT')}${tog('bold', 'bold', 'Bold')}
+        <button class="tog press" data-act="reset" aria-label="Reset all">${ic('rotate-ccw')}Reset</button></div>`;
   }
   p.innerHTML = `<div class="pane ${animate ? dir : ''}" ${animate ? '' : 'style="animation:none"'}>${h}</div>`; hydrate(p);
   $$('input[type=range]', p).forEach(paintRange);
-  if (S.tab === 'style') loadThumbs();
+  $$('[data-keep]', p).forEach(e => { e.scrollLeft = keep[e.dataset.keep] ?? 0; });
+  if (S.tab === 'look') { const on = $('.card.on', p), sc = $('.strip2', p); if (on && sc && !keep.look) sc.scrollLeft = Math.max(0, on.parentElement.offsetLeft - 12); loadThumbs(); }
 }
 function symPreview(list, idx) {
   const pick = idx ? idx.map(i => list[i]) : list.length <= 5 ? list : [0, 0.25, 0.5, 0.75, 1].map(f => list[Math.round(f * (list.length - 1))]);
@@ -508,7 +549,7 @@ async function loadThumbs() {
     const k = img.dataset.thumb;
     if (!S.thumbs[k]) {
       await sleep(0);
-      if (run !== thumbRun || S.tab !== 'style' || S.frame?.bmp !== bmp) return;
+      if (run !== thumbRun || S.tab !== 'look' || S.frame?.bmp !== bmp) return;
       const look = k.startsWith('look:') ? S.looks.find(l => 'look:' + l.id === k) : null;
       if (k.startsWith('look:') && !look) continue;
       const st = { ...clean({ ...(look ? applyLook(look.s, S.settings) : applyPreset(k, S.settings)), cols: 44, out_width: 300 }), src_palette: S.src.info.palette };
@@ -529,8 +570,12 @@ $('#panel').addEventListener('click', e => {
   if (!b) return;
   const a = b.dataset.act, v = b.dataset.v, s = S.settings;
   haptic.tap();
-  if (a === 'preset') { S.preset = v; set(applyPreset(v, s)); }
-  else if (a === 'look') { const l = S.looks.find(x => 'look:' + x.id === v); if (l) { S.preset = v; set(applyLook(l.s, s)); } }
+  if (a === 'preset' || a === 'look') pickLook(v);
+  else if (a === 'own') { S.own = true; renderPanel(false); $('#custom')?.focus(); }
+  else if (a === 'ctarget') { S.ctarget = v; renderPanel(false); }
+  else if (a === 'knob') { S.knob = v; renderPanel(false); }
+  else if (a === 'knobreset') { const k = S.knob; if (DEFAULTS[k] !== undefined) set({ [k]: DEFAULTS[k] }); }
+  else if (a === 'nudge') { const k = S.knob, d = KNOBS[k]; if (d) set({ [k]: Math.max(d[2], Math.min(d[3], +(s[k] + (+v) * d[4]).toFixed(3))) }); }
   else if (a === 'surprise') { S.preset = ''; set(randomLook(s)); }
   else if (a === 'savelook') {
     if (S.looks.length >= 24) return toast('Delete a look first', 'triangle-alert');
@@ -538,12 +583,12 @@ $('#panel').addEventListener('click', e => {
     delete S.looks.at(0).s.src_palette; saveLooks(); S.preset = 'look:' + id; renderPanel(); toast('Look saved', 'bookmark');
   }
   else if (a === 'dellook') { S.looks = S.looks.filter(l => l.id !== v); delete S.thumbs['look:' + v]; saveLooks(); renderPanel(); toast('Look removed', 'x'); }
-  else if (a === 'mode') set({ mode: v });
-  else if (a === 'chars') set({ charset: CHARSETS[v][1], mode: ['braille', 'blocks', 'symbols'].includes(s.mode) ? 'ramp' : s.mode });
+  else if (a === 'mode') { S.own = false; set({ mode: v }); }
+  else if (a === 'chars') S.own = false, set({ charset: CHARSETS[v][1], mode: ['braille', 'blocks', 'symbols'].includes(s.mode) ? 'ramp' : s.mode });
   else if (a === 'symset') set({ sym_set: v, mode: 'symbols' });
   else if (a === 'symimport') $('#libfile').click();
   else if (a === 'symexport') exportLibrary();
-  else if (a === 'custom') applyCustom();
+  else if (a === 'custom') { applyCustom(); S.own = false; }
   else if (a === 'cmode') set({ color_mode: v });
   else if (a === 'fg') set({ fg: v, color_mode: ['original', 'rainbow'].includes(s.color_mode) ? 'solid' : s.color_mode });
   else if (a === 'fg2') set({ fg2: v });
@@ -563,7 +608,10 @@ $('#panel').addEventListener('input', e => {
   const r = e.target;
   if (r.dataset.slide) {
     paintRange(r);
-    r.parentElement.querySelector('output').textContent = SLIDE_UI[r.dataset.slide](r.value);
+    const key = r.dataset.slide, txt = SLIDE_UI[key](r.value);
+    r.closest('.dial, .slider').querySelector('output').textContent = txt;
+    const kv = $(`.knob[data-knob="${key}"] .kv`); if (kv) kv.textContent = knobVal(key, +r.value);
+    r.closest('.dial')?.querySelector('.lab-btn')?.classList.remove('off');
     if (!r._snap) r._snap = JSON.stringify(S.settings);
     S.settings = { ...S.settings, [r.dataset.slide]: +r.value };
     syncStage(); requestPreview();
@@ -581,7 +629,7 @@ $('#panel').addEventListener('change', e => {
   if (r.dataset.slide || r.dataset.pick) {
     S.hist.push(r._snap || JSON.stringify(S.settings)); S.fut = []; r._snap = null;
     saveSettings(); syncUndo(); haptic.soft(); renderQuick(); syncLife();
-    if (r.dataset.pick) renderPanel(false);
+    if (r.dataset.pick || S.tab === 'tune') renderPanel(false);
   }
 });
 
