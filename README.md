@@ -8,6 +8,21 @@ leave the device until you send them to the chat. Runs on **Telegram Serverless*
 * The bot only does two things: `/start` opens the studio, and it **delivers** finished files to the chat.
   Users can also **send the bot a sticker / GIF / video**, and it replies with *Open in studio*.
 
+## Edit for the format you will export
+The chip at the top of the editor is the **target format** (TGS, video sticker, MP4, GIF...). Pick it first and
+the editor shows what that format will really give you:
+
+* **TGS / video sticker:** after you stop editing (about half a second) the real file is built in the background
+  and played in place of the preview, in the sticker's own square, transparent frame. A status pill shows
+  `40 of 64 KB · 56x16 · 20 fps`, or tells you it won't fit. Tapping **Export** then reuses that exact file.
+* **3 s window:** for clips longer than 3 s, a highlighted window on the timeline marks what a sticker will
+  contain; drag the timeline to move it, and playback loops inside it.
+* **Other formats:** the preview already applies what the export does (no transparency in MP4 means black,
+  GIF's 15 fps cap), and the pill shows size / fps / length.
+* Sound toggle appears on the picture for formats that carry sound.
+
+Export is one tap; the sheet only shows progress and the result.
+
 ## The editor, in four questions
 The editor has four tabs, each answering one question, and a fixed-height panel so nothing needs scrolling:
 

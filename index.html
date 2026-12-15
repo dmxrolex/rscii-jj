@@ -36,7 +36,7 @@
   <section id="editor" class="screen" hidden>
     <header class="topbar">
       <button class="icon-btn press" id="close" aria-label="Close file"><i data-i="x"></i></button>
-      <button class="title-pill press" id="fname" aria-label="Open another file">file</button>
+      <button class="target press" id="target" aria-label="Export format" aria-haspopup="true"></button>
       <div class="row gap6">
         <button class="icon-btn press" id="undo" aria-label="Undo" disabled><i data-i="undo-2"></i></button>
         <button class="icon-btn press" id="redo" aria-label="Redo" disabled><i data-i="redo-2"></i></button>
@@ -50,8 +50,11 @@
           <div class="stage" id="stage">
             <canvas id="pv" aria-label="Preview"></canvas>
             <canvas id="orig" hidden></canvas>
+            <div class="live-box" id="live"></div>
             <div class="stage-badge" id="busy" hidden><span class="spinner"></span></div>
             <button class="stage-chip press" id="lifeChip" hidden><i data-i="wind"></i><span>Life</span></button>
+            <button class="stage-chip snd press" id="sndChip" hidden aria-label="Sound"><i data-i="volume-2"></i></button>
+            <div class="stage-status" id="status" hidden></div>
             <div class="stage-flash" id="flash" hidden></div>
             <div class="stage-hint" id="hint" hidden><i data-i="hand"></i><span>Swipe to flip looks · hold to compare</span></div>
             <div class="cachebar" id="cachebar" hidden><span></span></div>
@@ -60,7 +63,7 @@
         </div>
         <div class="transport" id="scrubRow">
           <button class="play-btn press" id="play" aria-label="Play"><i data-i="play"></i></button>
-          <input type="range" id="scrub" min="0" max="1" step="0.001" value="0" aria-label="Preview time">
+          <div class="scrub-wrap"><span class="win" id="win" hidden></span><input type="range" id="scrub" min="0" max="1" step="0.001" value="0" aria-label="Preview time"></div>
           <span class="tc" id="tc">0:00</span>
         </div>
       </div>
@@ -84,6 +87,9 @@
     <div class="grabber" id="grabber"><span></span></div>
     <div class="sheet-body" id="sheetBody"></div>
   </div>
+
+  <div class="menu-scrim" id="menuScrim" hidden></div>
+  <div class="menu" id="menu" hidden role="menu" aria-label="Export format"></div>
 
   <div class="fan" id="fan" hidden></div>
 

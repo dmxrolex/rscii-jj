@@ -5,7 +5,7 @@ import { Renderer, loadFonts } from './engine/render.js';
 import { SYMBOL_SETS, librarySymbols, weighted, parseLibraryJson, parseSvgSymbols, libraryJson } from './engine/symbols.js';
 import { openSource } from './io/decode.js';
 import { lifeSource, LIFE_STYLES } from './io/life.js';
-import { FORMATS, GROUPS, ALPHA, SOUND, available, exportAs, stickerWindow } from './io/encode.js';
+import { FORMATS, ALPHA, SOUND, available, exportAs, stickerWindow } from './io/encode.js';
 import * as T from './tg.js';
 
 const { haptic, inTG, tg } = T;
@@ -98,7 +98,7 @@ function loader(text, p = null) {
 /* ============================================================ state */
 const LS = 'ascii.settings.v4';
 const S = {
-  src: null, base: null, lifeKey: '', name: '', settings: null, preset: localStorage.getItem('ascii.preset') || 'matrix',
+  src: null, base: null, lifeKey: '', srcSeq: 0, win: 0, live: { key: '', status: 'idle' }, fcP: null, name: '', settings: null, preset: localStorage.getItem('ascii.preset') || 'matrix',
   at: 0, tab: 'look', knob: 'cols', ctarget: 'fg', own: false, hist: [], fut: [], fmt: localStorage.getItem('ascii.fmt') || 'tgs', sound: true,
   job: null, result: null, playing: false, scrubbing: false, avail: new Set(), frame: null, r: null, rkey: '', thumbs: {}, looks: loadLooks(),
 };
@@ -151,20 +151,22 @@ function donut() {
 const startDonut = donut();
 
 function showStart() {
-  stopPlay();
+  stopPlay(); liveClear(); closeMenu();
   $('#editor').hidden = true; $('#start').hidden = false; startDonut();
   T.back.show(false);
 }
 async function showEditor() {
   $('#start').hidden = true; $('#editor').hidden = false;
-  $('#fname').innerHTML = `<span>${esc(S.name)}</span>${ic('repeat')}`; hydrate($('#fname'));
+  renderTarget();
   const still = !S.src.info.duration;
   $('#scrubRow').hidden = still;
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
   S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
   syncStage(); syncUndo(); renderQuick(); selectTab(S.tab, true); requestPreview(); showHint();
-  buildFrameCache().then(() => { if (!S.playing) requestPreview(); });
+  S.fcP = buildFrameCache(); S.fcP.then(() => { if (!S.playing && !liveReady()) requestPreview(); });
   S.avail = await available(S.src.info);
+  if (!S.avail.has(S.fmt)) S.fmt = S.avail.has('tgs') ? 'tgs' : [...S.avail][0];
+  renderTarget(); renderSnd(); requestPreview();
   T.back.show(true);
 }
 
@@ -176,7 +178,7 @@ async function openFile(file, label) {
     const src = await openSource(file);
     if (!src.info.width || !src.info.height) throw new Error("Can't read this file");
     stopPlay(); S.base?.close?.();
-    S.base = src; S.src = src; S.lifeKey = '';
+    S.base = src; S.src = src; S.lifeKey = ''; S.srcSeq++; S.win = 0; liveClear();
     const lk = lifeKey(); if (lk) { S.src = lifeSource(src, lifeParams()); S.lifeKey = lk; }
      S.name = label || file.name || 'file'; S.result = null; S.job = null;
     loader(false); haptic.ok(); await showEditor();
@@ -231,19 +233,19 @@ async function syncLife() {
   const key = lifeKey();
   if (!S.base || S.base.info.duration || key === S.lifeKey) return;
   S.lifeKey = key;
-  S.src = key ? lifeSource(S.base, lifeParams()) : S.base;
+  S.src = key ? lifeSource(S.base, lifeParams()) : S.base; S.srcSeq++;
   stopPlay();
   $('#scrubRow').hidden = !dur(); syncStage();
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
   S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
   renderPanel(false); renderQuick(); requestPreview();
-  buildFrameCache().then(() => { if (!S.playing) requestPreview(); });
+  S.fcP = buildFrameCache(); S.fcP.then(() => { if (!S.playing && !liveReady()) requestPreview(); });
   S.avail = await available(S.src.info);
-  if (dur() && !S.playing) togglePlay(true);
+  if (dur() && !S.playing && !isTG()) togglePlay(true);
 }
 const clipSec = () => Math.min(dur(), S.settings.max_seconds) || 0;
 let pvBusy = false, pvAgain = false, pvTimer;
-function requestPreview() { cancelAnimationFrame(pvTimer); pvTimer = requestAnimationFrame(doPreview); }
+function requestPreview() { cancelAnimationFrame(pvTimer); pvTimer = requestAnimationFrame(doPreview); liveSchedule(); }
 async function doPreview() {
   if (!S.src || S.playing) return;
   if (pvBusy) { pvAgain = true; return; }
@@ -271,10 +273,17 @@ function previewWidth() {
   const w = Math.max(360, Math.min(960, (st.clientWidth || 360) * dpr));
   return Math.round(S.playing || S.scrubbing ? Math.max(300, w * 0.55) : w);
 }
+/** What the chosen format will really show: opaque formats flatten transparency to black, TGS is always transparent, GIF caps its frame rate. */
+function eff() {
+  const s = S.settings;
+  if (S.fmt === 'tgs') return s.bg === 'transparent' ? s : { ...s, bg: 'transparent' };
+  return !ALPHA.has(S.fmt) && s.bg === 'transparent' ? { ...s, bg: '#000000' } : s;
+}
+const effFps = () => S.fmt === 'gif' ? Math.min(15, S.settings.fps) : S.settings.fps;
 function renderer(frame) {
-  const ow = previewWidth(), key = JSON.stringify(S.settings) + ow;
+  const ow = previewWidth(), e = eff(), key = JSON.stringify(e) + ow;
   if (!S.r || S.rkey !== key) {
-    S.r = new Renderer({ ...S.settings, out_width: ow, src_palette: S.src.info.palette }, S.src.info.width, S.src.info.height);
+    S.r = new Renderer({ ...e, out_width: ow, src_palette: S.src.info.palette }, S.src.info.width, S.src.info.height);
     S.r.calibrate(frame); S.rkey = key;
   }
   return S.r;
@@ -287,19 +296,19 @@ function draw(out) {
 function syncTC() { $('#tc').textContent = dur() ? `${mmss(S.at * dur())} / ${mmss(dur())}` : ''; }
 
 function playLoop() {
-  const fps = () => S.settings.fps, sec = () => clipSec() || 3;
-  let start = performance.now() - S.at * dur() * 1000, last = -1, busy = false;
+  const fps = () => effFps(), rng = () => playRange();
+  let start = performance.now() - Math.min(Math.max(S.at * dur() - rng()[0], 0), Math.max(0, rng()[1] - 0.05)) * 1000, last = -1, busy = false;
   const tick = async now => {
     if (!S.playing) return;
     requestAnimationFrame(tick);
     if (busy) return;
     let t = (now - start) / 1000;
-    if (t >= sec()) { start = now; t = 0; }
+    if (t >= rng()[1]) { start = now; t = 0; }
     const i = Math.floor(t * fps());
     if (i === last) return;
     last = i; busy = true;
     try {
-      const ft = dur() ? i / fps() : 0;
+      const ft = dur() ? rng()[0] + i / fps() : 0;
       const bmp = cachedAt(ft) || await S.src.frameAt(ft);
       draw(renderer(bmp).render(bmp, i));
       if (dur()) { S.at = ft / dur(); $('#scrub').value = S.at; paintRange($('#scrub')); syncTC(); }
@@ -308,7 +317,11 @@ function playLoop() {
   };
   requestAnimationFrame(tick);
 }
+const isTG = () => S.fmt === 'tgs' || S.fmt === 'sticker';
+const winOn = () => isTG() && dur() > 3.05;
+const playRange = () => winOn() ? [S.win, 3] : [0, clipSec() || 3];
 function togglePlay(quiet) {
+  if (liveReady()) { if (!quiet) haptic.tap(); liveToggle(); return; }
   S.playing = !S.playing; if (!quiet) haptic.tap();
   const b = $('#play'); b.classList.toggle('on', S.playing);
   b.innerHTML = ic(S.playing ? 'pause' : 'play'); hydrate(b);
@@ -318,16 +331,17 @@ function stopPlay() { if (S.playing) togglePlay(true); }
 
 function syncStage() {
   const st = $('#stage'), box = $('#stageBox'), wrap = box.parentElement, tr = $('#scrubRow');
-  st.classList.toggle('checker', S.settings.bg === 'transparent');
+  st.classList.toggle('checker', eff().bg === 'transparent' || (liveReady() && S.fmt === 'tgs'));
   if (!S.src) return;
   const cs = getComputedStyle(wrap), W = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-  const H = wrap.clientHeight - (tr.hidden ? 0 : tr.offsetHeight), ar = S.src.info.width / S.src.info.height;
+  const H = wrap.clientHeight - (tr.hidden ? 0 : tr.offsetHeight), ar = liveReady() && S.live.ar ? S.live.ar : S.src.info.width / S.src.info.height;
   if (W <= 0 || H <= 0) return;
   const w = Math.min(W, H * ar), h = Math.round(w / ar);
   st.style.width = Math.round(w) + 'px'; st.style.height = h + 'px'; box.style.height = h + 'px';
+  updateWin();
 }
 function compare(on) {
-  const o = $('#orig'), b = $('#compare');
+  const o = $('#orig'), b = $('#compare'); $('#stage').classList.toggle('cmp', on);
   b.classList.toggle('on', on);
   if (!on || !S.frame) { o.hidden = true; $('#pv').hidden = false; return; }
   haptic.tap();
@@ -633,6 +647,166 @@ $('#panel').addEventListener('change', e => {
   }
 });
 
+/* ============================================================ target: edit for the format you will export */
+const TG_ORDER = ['tg', 'video', 'image', 'vector', 'code', 'audio'];
+const G_TITLE = { tg: 'Telegram', video: 'Video', image: 'Image', vector: 'Vector', code: 'Code', audio: 'Audio' };
+const BLURB = { tgs: 'Vector · ≤ 64 KB', sticker: 'WebM · ≤ 256 KB' };
+const kb = b => Math.max(1, Math.round(b / 1024));
+
+function renderTarget() {
+  const [, label, , , icon] = FORMATS[S.fmt];
+  $('#target').innerHTML = `${ic(icon)}<b>${esc(S.fmt === 'sticker' ? 'Sticker' : label)}</b>${ic('chevron-down')}`; hydrate($('#target'));
+  renderStatus();
+}
+function renderSnd() {
+  const on = !!S.src?.info.audio && SOUND.has(S.fmt), c = $('#sndChip');
+  c.hidden = !on; if (!on) return;
+  c.classList.toggle('muted', !S.sound);
+  c.innerHTML = ic(S.sound ? 'volume-2' : 'volume-x'); hydrate(c);
+}
+$('#sndChip').addEventListener('click', () => { haptic.tap(); S.sound = !S.sound; renderSnd(); toast(S.sound ? 'Sound on' : 'Muted', S.sound ? 'volume-2' : 'volume-x'); });
+
+let factsMemo = { k: '', v: '' };
+function factsText(fmt) {
+  const k = fmt + '|' + S.srcSeq + '|' + S.win + '|' + JSON.stringify(S.settings) + S.sound;
+  if (factsMemo.k === k) return factsMemo.v;
+  const f = exportFacts(fmt).filter(x => x[0] !== 'info').map(x => x[1]);
+  factsMemo = { k, v: [FORMATS[fmt][1], ...f].slice(0, 4).join(' · ') };
+  return factsMemo.v;
+}
+function renderStatus() {
+  const el = $('#status'), L = S.live;
+  if (!S.src || $('#editor').hidden) { el.hidden = true; return; }
+  let icon = FORMATS[S.fmt][4], txt = factsText(S.fmt), cls = '', spin = false;
+  if (isTG()) {
+    const lim = S.fmt === 'tgs' ? 64 : 256;
+    if (L.status === 'ready') { const m = L.res.meta || {}; icon = 'circle-check'; cls = 'ok'; txt = `${kb(L.res.blob.size)} of ${lim} KB${m.cols ? ` · ${m.cols}×${m.rows}` : ''}${m.fps ? ` · ${m.fps} fps` : ''}`; }
+    else if (L.status === 'error') { icon = 'triangle-alert'; cls = 'warn'; txt = 'Won’t fit · tap for tips'; }
+    else { spin = true; txt = L.status === 'building' ? `Fitting ${lim} KB${L.pct ? ' · ' + L.pct + '%' : '…'}` : 'Updating…'; }
+  }
+  el.className = 'stage-status ' + cls; el.hidden = false;
+  el.innerHTML = (spin ? '<span class="spinner"></span>' : ic(icon)) + `<span>${esc(txt)}</span>`; hydrate(el);
+}
+$('#status').addEventListener('click', () => { if (S.live.status === 'error') toast(S.live.err || 'Try fewer details or a shorter clip', 'triangle-alert'); });
+
+/* the real output, built in the background after you stop editing, then played in place of the approximation */
+let liveT, liveCtl, livePlayer;
+const liveReady = () => S.live.status === 'ready';
+const liveKey = () => [S.fmt, S.srcSeq, S.win, JSON.stringify(S.settings)].join('|');
+function liveDrop() {
+  clearTimeout(liveT); liveCtl?.abort(); liveCtl = null;
+  try { livePlayer?.destroy(); } catch {} livePlayer = null;
+  const box = $('#live'), v = box.querySelector('video'); if (v) { v.pause(); URL.revokeObjectURL(v.src); }
+  box.innerHTML = ''; $('#stage').classList.remove('live');
+}
+function liveClear() { liveDrop(); S.live = { key: '', status: 'idle' }; if (S.src && !$('#editor').hidden) { syncStage(); renderStatus(); } }
+function liveHide() {                                     // keep the key: scrubbing must not look like an edit of the look
+  if (!liveReady() && S.live.status !== 'building') return;
+  const key = S.live.key; liveDrop(); S.live = { key: '', status: 'idle' }; void key; syncStage(); setPlayBtn(S.playing); renderStatus();
+}
+function liveSchedule() {
+  if (!S.src || $('#editor').hidden || S.job) return;
+  if (!isTG()) { if (S.live.status !== 'idle') liveClear(); else renderStatus(); return; }
+  const key = liveKey();
+  if (key === S.live.key) return;
+  liveDrop(); S.live = { key, status: 'pending' }; syncStage(); renderStatus();
+  liveT = setTimeout(liveBuild, 650);
+}
+async function liveBuild() {
+  const L = S.live, key = L.key, fmt = S.fmt;
+  if (S.job || !key) return;
+  try { await S.fcP; } catch {}
+  if (key !== S.live.key) return;
+  L.status = 'building'; L.pct = 0; stopPlay(); renderStatus();
+  const ctl = liveCtl = new AbortController();
+  let lastP = 0;
+  try {
+    const res = await exportAs(fmt, { source: S.src, settings: clean(S.settings), signal: ctl.signal, time: S.win, baseName: 'live',
+      onProgress: p => { const n = performance.now(); if (n - lastP > 250) { lastP = n; L.pct = Math.round(p * 100); renderStatus(); } } });
+    if (key !== S.live.key || ctl.signal.aborted) return;
+    L.res = res; await liveShow(res, key);
+  } catch (e) {
+    if (e?.name === 'AbortError' || key !== S.live.key) return;
+    L.status = 'error'; L.err = friendly(e).hint || friendly(e).title; renderStatus(); logError(e, 'live:' + fmt);
+  }
+}
+async function liveShow(res, key) {
+  const box = $('#live'), L = S.live;
+  box.innerHTML = '';
+  if (S.fmt === 'tgs') {
+    const data = res.meta.lottie || JSON.parse(await res.blob.text());
+    L.ar = data.w / data.h;
+    const { default: lottie } = await import('lottie-web/build/player/lottie_svg.js');
+    if (key !== S.live.key) return;
+    const a = lottie.loadAnimation({ container: box, renderer: 'svg', loop: true, autoplay: false, animationData: JSON.parse(JSON.stringify(data)) });
+    livePlayer = a;
+    await new Promise(r => { if (a.isLoaded) r(); else { a.addEventListener('DOMLoaded', r); setTimeout(r, 1500); } });
+    if (key !== S.live.key) { try { a.destroy(); } catch {} return; }
+    a.resize(); a.goToAndPlay(0, true);
+  } else {
+    const v = document.createElement('video');
+    v.src = URL.createObjectURL(res.blob); v.loop = v.muted = v.playsInline = v.autoplay = true;
+    box.appendChild(v);
+    await new Promise(r => { v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 2000); });
+    if (key !== S.live.key) { URL.revokeObjectURL(v.src); return; }
+    L.ar = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : null; v.play().catch(() => {});
+  }
+  L.status = 'ready'; $('#stage').classList.add('live');
+  stopPlay(); setPlayBtn(true); syncStage(); renderStatus(); haptic.soft();
+}
+function liveToggle() {
+  const v = $('#live video'), paused = v ? v.paused : livePlayer?.isPaused;
+  if (v) paused ? v.play() : v.pause(); else if (livePlayer) paused ? livePlayer.play() : livePlayer.pause();
+  setPlayBtn(!!paused);
+}
+function setPlayBtn(on) { const b = $('#play'); b.classList.toggle('on', on); b.innerHTML = ic(on ? 'pause' : 'play'); hydrate(b); }
+function setWin(t) {
+  S.win = Math.max(0, Math.min(t, dur() - 3)); updateWin();
+}
+function updateWin() {
+  const w = $('#win'), on = winOn(); w.hidden = !on; if (!on) return;
+  w.style.setProperty('--a', S.win / dur()); w.style.setProperty('--b', 3 / dur());
+}
+
+/* ---- the format menu: one tap to pick, then edit and export for it */
+const menu = $('#menu'), mscrim = $('#menuScrim');
+function openMenu() {
+  if (S.job) return toast('Exporting…', 'loader-circle');
+  haptic.soft(); renderMenu();
+  mscrim.hidden = false; menu.hidden = false;
+  requestAnimationFrame(() => { mscrim.classList.add('show'); menu.classList.add('show'); });
+  $('#target').classList.add('open');
+}
+function closeMenu() {
+  if (menu.hidden) return;
+  mscrim.classList.remove('show'); menu.classList.remove('show'); $('#target').classList.remove('open');
+  setTimeout(() => { if (!menu.classList.contains('show')) { mscrim.hidden = true; menu.hidden = true; } }, 260);
+}
+function renderMenu() {
+  const keys = Object.keys(FORMATS).filter(k => S.avail.has(k)), transp = S.settings.bg === 'transparent';
+  menu.innerHTML = TG_ORDER.map(g => {
+    const list = keys.filter(k => FORMATS[k][0] === g); if (!list.length) return '';
+    const body = g === 'tg'
+      ? `<div class="mcards">${list.map(k => `<button class="mcard press ${k === S.fmt ? 'on' : ''}" data-fmt="${k}">${ic(FORMATS[k][4])}<b>${k === 'sticker' ? 'Video sticker' : 'TGS sticker'}</b><span>${BLURB[k]}</span></button>`).join('')}</div>`
+      : `<div class="mchips">${list.map(k => `<button class="mchip press ${k === S.fmt ? 'on' : ''}" data-fmt="${k}">${ic(FORMATS[k][4])}${esc(FORMATS[k][1])}</button>`).join('')}</div>`;
+    return `<div class="mg"><div class="mg-h">${G_TITLE[g]}</div>${body}</div>`;
+  }).join('') + `<button class="mfile press" data-m="open">${ic('repeat')}<span>${esc(S.name)}</span><em>Open another</em></button>`;
+  hydrate(menu);
+}
+function selectFmt(k) {
+  if (k === S.fmt) { closeMenu(); return; }
+  S.fmt = k; localStorage.setItem('ascii.fmt', k); haptic.tap();
+  closeMenu(); renderTarget(); renderSnd(); updateWin(); syncStage(); requestPreview();
+  flash(k === 'sticker' ? 'Video sticker' : FORMATS[k][1]);
+}
+menu.addEventListener('click', e => {
+  const t = e.target.closest('[data-fmt],[data-m]'); if (!t) return;
+  if (t.dataset.fmt) selectFmt(t.dataset.fmt);
+  else if (t.dataset.m === 'open') { closeMenu(); openFan($('#target')); }
+});
+mscrim.onclick = closeMenu;
+$('#target').onclick = () => (menu.hidden ? openMenu() : closeMenu());
+
 /* ============================================================ sheet */
 const sheet = $('#sheet'), scrim = $('#scrim');
 function openSheet() {
@@ -719,12 +893,12 @@ function exportFacts(fmt) {
   const s = S.settings, info = S.src.info, transp = s.bg === 'transparent';
   const facts = [];
   if (fmt === 'tgs' || fmt === 'sticker') {
-    const w = stickerWindow(info, S.at * dur());
+    const w = stickerWindow(info, S.win);
     facts.push(['maximize', '512 px'], ['timer', w.trimmed ? `3 s from ${mmss(w.start)}` : `${w.sec.toFixed(1)} s`],
       ['package', fmt === 'tgs' ? '≤ 64 KB · auto-fit' : '≤ 256 KB · auto-fit']);
     if (fmt === 'tgs') facts.push(['palette', s.color_mode === 'solid' ? 'One colour' : 'Up to 14 colours']);
     else facts.push([transp ? 'square-dashed' : 'square', transp ? 'Transparent' : 'Solid background']);
-    if (w.trimmed) facts.push(['info', 'Move the timeline to pick the 3 s']);
+    if (w.trimmed) facts.push(['info', 'Drag the timeline to pick the 3 s']);
   } else {
     let r; try { r = new Renderer(s, info.width, info.height); } catch {}
     const sec = info.duration ? Math.min(info.duration, s.max_seconds) : 0;
@@ -739,50 +913,14 @@ function exportFacts(fmt) {
   }
   return facts;
 }
-function sheetFormats() {
-  destroyPlayer();
-  const keys = Object.keys(FORMATS).filter(k => S.avail.has(k));
-  if (!keys.includes(S.fmt)) S.fmt = keys.includes('tgs') ? 'tgs' : keys[0];
-  const audio = S.src.info.audio, f = FORMATS[S.fmt], transp = S.settings.bg === 'transparent';
-  const body = $('#sheetBody');
-  body.innerHTML = `
-    <div class="sheet-head"><h2>Export</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div>
-    ${GROUPS.map(([g, title]) => {
-      const list = keys.filter(k => FORMATS[k][0] === g);
-      if (!list.length) return '';
-      return sec(GROUP_IC[g], title, `<div class="tiles">${list.map(k => {
-        const [, label, ext, , icon] = FORMATS[k];
-        return `<button class="tile press ${k === S.fmt ? 'on' : ''}" data-fmt="${k}">
-          <span class="badges">${ALPHA.has(k) && transp ? ic('square-dashed') : ''}${SOUND.has(k) && audio ? ic('volume-2') : ''}</span>
-          ${ic(icon)}<span>${esc(label)}</span><span class="ext">${k === 'sticker' ? '512·webm' : ext}</span></button>`;
-      }).join('')}</div>`);
-    }).join('')}
-    <div class="sheet-foot">
-      <div class="fmt-info">${exportFacts(S.fmt).map(([i, t]) => `<span class="pill">${ic(i)}${esc(t)}</span>`).join('')}</div>
-      ${SOUND.has(S.fmt) && audio ? `<div class="switch-row">${ic(S.sound ? 'volume-2' : 'volume-x')}<span>Sound</span>
-        <button class="switch ${S.sound ? 'on' : ''}" data-x="sound" aria-label="Sound"></button></div>` : ''}
-      <div class="two">
-        <button class="btn tonal big wide press" data-x="preview">${ic('eye')}<span>Preview</span></button>
-        <button class="btn primary big wide press" data-x="${inTG ? 'gosend' : 'go'}">${ic(inTG ? 'tg' : 'download')}<span>${inTG ? 'Send to chat' : 'Export'}</span></button>
-      </div>
-    </div>`;
-  hydrate(body);
-  body.querySelector('.tile.on')?.scrollIntoView({ block: 'nearest' });
-}
-
 $('#sheetBody').addEventListener('click', e => {
-  const t = e.target.closest('[data-fmt],[data-x]');
+  const t = e.target.closest('[data-x]');
   if (!t) return;
   haptic.tap();
-  if (t.dataset.fmt) { S.fmt = t.dataset.fmt; localStorage.setItem('ascii.fmt', S.fmt); sheetFormats(); return; }
   const x = t.dataset.x;
   if (x === 'close') { if (!S.job) closeSheet(); }
-  else if (x === 'sound') { S.sound = !S.sound; sheetFormats(); }
-  else if (x === 'preview') runExport({ send: false });
-  else if (x === 'gosend') runExport({ send: true });
-  else if (x === 'go') runExport({ send: false });
   else if (x === 'cancel') S.job?.abort();
-  else if (x === 'again') sheetFormats();
+  else if (x === 'again') { closeSheet(); setTimeout(openMenu, 300); }
   else if (x === 'adjust') closeSheet();
   else if (x === 'dl') download();
   else if (x === 'send') sendResult();
@@ -793,10 +931,11 @@ $('#sheetBody').addEventListener('click', e => {
 
 $('#exportBtn').onclick = async () => {
   if (!S.src) return;
-  haptic.tap();
+  haptic.tap(); closeMenu();
   if (S.job) { openSheet(); return; }
   if (!S.avail.size) S.avail = await available(S.src.info);
-  sheetFormats(); openSheet();
+  if (!S.avail.has(S.fmt)) { toast('This browser can’t make that format', 'triangle-alert'); return openMenu(); }
+  openSheet(); runExport({ send: inTG });
 };
 
 /* ---- progress with phases */
@@ -805,11 +944,10 @@ function sheetProgress(p, phase, sub = '') {
   let ring = $('#sheetBody .ring');
   if (!ring) {
     const [, label, , , icon] = FORMATS[S.jobFmt];
-    $('#sheetBody').innerHTML = `<div class="progress"><div class="ring"><svg width="132" height="132">
+    $('#sheetBody').innerHTML = `<div class="prog"><div class="ring sm"><svg viewBox="0 0 132 132">
       <circle class="bgc" cx="66" cy="66" r="56"/><circle class="fgc" cx="66" cy="66" r="56" stroke-dasharray="${C}" stroke-dashoffset="${C}"/></svg><b>0%</b></div>
-      <div class="phase"></div>
-      <span class="pill">${ic(icon)}${esc(label)}</span>
-      <button class="btn danger press" data-x="cancel">${ic('x')}<span>Stop</span></button></div>`;
+      <div class="prog-t"><div class="phase"></div><span class="pill">${ic(icon)}${esc(S.jobFmt === 'sticker' ? 'Video sticker' : label)}</span></div>
+      <button class="step stop press" data-x="cancel" aria-label="Stop">${ic('x')}</button></div>`;
     hydrate($('#sheetBody')); ring = $('#sheetBody .ring');
   }
   ring.querySelector('.fgc').style.strokeDashoffset = C * (1 - p);
@@ -831,6 +969,8 @@ function sheetError(e, retry) {
 
 async function runExport({ send }) {
   stopPlay();
+  const reuse = isTG() && liveReady() && S.live.key === liveKey() ? S.live.res : null;   // already built for the preview: instant
+  if (!reuse) { liveClear(); }
   const ctl = new AbortController(); S.job = ctl;
   const fmt = S.fmt; S.jobFmt = fmt;
   T.guard(true);
@@ -841,19 +981,20 @@ async function runExport({ send }) {
   const span = send ? 0.82 : 1;
   try {
     const base = (S.name.replace(/\.[^.]+$/, '') || 'ascii').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) + '_ascii';
-    const res = await exportAs(fmt, {
-      source: S.src, settings: clean(S.settings), sound: S.sound, signal: ctl.signal, time: S.at * dur(), baseName: base,
+    const res = reuse || await exportAs(fmt, {
+      source: S.src, settings: clean(S.settings), sound: S.sound, signal: ctl.signal, time: isTG() ? S.win : S.at * dur(), baseName: base,
       onProgress: p => { const n = performance.now(); if (n - last > 100 || p >= 1) { last = n; sheetProgress(p * span, ...phaseOf(p)); } },
     });
     if (S.result?.url) URL.revokeObjectURL(S.result.url);
-    S.result = { ...res, fmt, url: URL.createObjectURL(res.blob), sent: false };
+    if (reuse) sheetProgress(span, 'Ready', 'Same file as the preview');
+    S.result = { ...res, name: reuse ? `${base}${fmt === 'sticker' ? '_sticker' : ''}.${FORMATS[fmt][2]}` : res.name, fmt, url: URL.createObjectURL(res.blob), sent: false };
     if (inTG) T.call('saveSettings', { exported: fmt }).catch(() => {});
     if (send) await sendResult(true);
     else { haptic.ok(); sheetResult(); }
   } catch (e) {
-    if (e?.name === 'AbortError') { toast('Stopped', 'x'); sheetFormats(); }
+    if (e?.name === 'AbortError') { toast('Stopped', 'x'); closeSheet(); }
     else { logError(e, 'export:' + fmt); haptic.err(); sheetError(e, () => runExport({ send })); }
-  } finally { S.job = null; T.guard(false); }
+  } finally { S.job = null; T.guard(false); if (!reuse) S.live = { key: '', status: 'idle' }; requestPreview(); }
 }
 
 /* ---- result: exactly what you'll get */
@@ -868,30 +1009,30 @@ async function sheetResult() {
   let media;
   if (INLINE_VIDEO.includes(j.fmt)) media = `<video src="${j.url}" autoplay loop muted playsinline></video>`;
   else if (INLINE_IMG.includes(j.fmt)) media = `<img src="${j.url}" alt="">`;
-  else if (j.fmt === 'm4a') media = `<div class="file-ico">${ic(icon)}<audio src="${j.url}" controls></audio></div>`;
   else if (j.fmt === 'tgs' || j.fmt === 'lottie') media = `<div class="lottie-box" id="lbox"></div>`;
-  else media = `<div class="file-ico">${ic(icon)}<span>${esc(j.name)}</span></div>`;
-  const pills = [`<span class="pill">${ic(icon)}${esc(label)}</span>`];
-  if (m.limitKb) pills.push(`<span class="pill ok">${ic('circle-check')}${sizeStr(j.blob.size)} / ${m.limitKb} KB</span>`);
-  else pills.push(`<span class="pill">${sizeStr(j.blob.size)}</span>`);
-  if (m.cols) pills.push(`<span class="pill">${ic('ruler')}${m.cols}×${m.rows}</span>`);
-  if (m.fps) pills.push(`<span class="pill">${ic('gauge')}${m.fps} fps</span>`);
-  if (m.sec) pills.push(`<span class="pill">${ic('timer')}${m.trimmed ? `${mmss(m.start)}+` : ''}${m.sec} s</span>`);
-  if (!m.fps && j.note) pills.push(`<span class="pill">${esc(j.note)}</span>`);
+  else media = `<div class="file-ico">${ic(icon)}</div>`;
+  const bits = [m.limitKb ? `${sizeStr(j.blob.size)} of ${m.limitKb} KB` : sizeStr(j.blob.size)];
+  if (m.cols) bits.push(`${m.cols}×${m.rows}`);
+  if (m.fps) bits.push(`${m.fps} fps`);
+  if (m.sec) bits.push(`${m.trimmed ? mmss(m.start) + ' + ' : ''}${m.sec} s`);
+  if (!m.fps && j.note) bits.push(j.note);
   const desktop = !inTG || !['ios', 'android', 'android_x'].includes(tg.platform);
+  const title = j.sent ? (j.refused ? 'Sent as a file' : 'Sent to chat') : 'Ready';
   $('#sheetBody').innerHTML = `
-    <div class="sheet-head"><h2>${j.sent ? 'Sent ✓' : 'Preview'}</h2><button class="icon-btn press" data-x="close" aria-label="Close">${ic('x')}</button></div>
-    <div class="result">
-      <div class="result-media ${transp ? 'checker' : ''}">${media}</div>
-      <div class="result-meta">${pills.join('')}</div>
-      <div class="two">
-        <button class="btn tonal big wide press" data-x="adjust">${ic('sliders-horizontal')}<span>Adjust</span></button>
-        ${inTG ? `<button class="btn primary big wide press" data-x="send" ${j.sent ? 'disabled' : ''}>${ic('tg')}<span>${j.sent ? 'Sent' : 'Send to chat'}</span></button>`
-               : `<button class="btn primary big wide press" data-x="dl">${ic('download')}<span>Save</span></button>`}
-      </div>
-      ${inTG && desktop ? `<button class="btn ghost wide press" data-x="dl">${ic('download')}<span>Save to computer</span></button>` : ''}
-      <button class="btn ghost wide press" data-x="again">${ic('layers')}<span>Other format</span></button>
-    </div>`;
+    <div class="done">
+      <div class="done-media ${transp ? 'checker' : ''}">${media}${j.sent ? `<span class="done-tick">${ic('check')}</span>` : ''}</div>
+      <div class="done-t"><h3>${title}</h3><div class="done-meta">${esc(label)} · ${bits.map(esc).join(' · ')}</div>
+        <audio-note></audio-note></div>
+      <button class="step press" data-x="close" aria-label="Close">${ic('x')}</button>
+    </div>
+    <div class="two">
+      ${inTG ? `<button class="btn primary wide press" data-x="send">${ic('tg')}<span>${j.sent ? 'Send again' : 'Send to chat'}</span></button>`
+             : `<button class="btn primary wide press" data-x="dl">${ic('download')}<span>Save</span></button>`}
+      ${inTG && desktop ? `<button class="btn tonal wide press" data-x="dl">${ic('download')}<span>Save</span></button>`
+                        : `<button class="btn tonal wide press" data-x="adjust">${ic('sliders-horizontal')}<span>Keep editing</span></button>`}
+    </div>
+    <div class="done-links"><button class="press" data-x="again">${ic('layers')}Other format</button>${inTG && desktop ? `<button class="press" data-x="adjust">${ic('sliders-horizontal')}Keep editing</button>` : ''}</div>`;
+  $('#sheetBody audio-note')?.remove();
   hydrate($('#sheetBody'));
   if (j.fmt === 'tgs' || j.fmt === 'lottie') {
     try {
@@ -945,7 +1086,7 @@ async function sendResult(inFlow = false) {
     const r = await uploadAndDeliver(j.blob, j.name, j.fmt, ctl.signal, (f, ph, sub) => sheetProgress(base + (1 - base) * f, ph, sub));
     sheetProgress(1, 'Sent');
     j.sent = true;
-    if (r?.sticker === false) { logError(new Error('Sticker refused: ' + r.why), 'sticker'); haptic.err(); toast('Telegram refused it as a sticker · sent as a file', 'triangle-alert'); }
+    if (r?.sticker === false) { j.refused = true; logError(new Error('Sticker refused: ' + r.why), 'sticker'); haptic.err(); toast('Telegram refused it as a sticker · sent as a file', 'triangle-alert'); }
     else { haptic.ok(); toast('Sent to chat', 'tg'); }
     sheetResult();
   } catch (e) {
@@ -975,14 +1116,13 @@ async function exportLibrary() {
 
 /* ============================================================ wiring */
 $('#pick').onclick = e => openFan(e.currentTarget);
-$('#fname').onclick = e => { if (S.job) return toast('Exporting…', 'loader-circle'); openFan(e.currentTarget); };
 $('#file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; openFile(f); };
 const goHome = () => { haptic.tap(); if (S.job) return toast('Exporting…', 'loader-circle'); showStart(); };
 $('#close').onclick = goHome;
 $('#undo').onclick = undo; $('#redo').onclick = redo;
 $('#play').onclick = () => togglePlay();
 $$('.dock-btn').forEach(b => b.addEventListener('click', () => { if (S.tab !== b.dataset.tab) { haptic.tap(); selectTab(b.dataset.tab); } }));
-$('#scrub').addEventListener('input', e => { stopPlay(); S.scrubbing = true; S.at = +e.target.value; paintRange(e.target); syncTC(); requestPreview(); });
+$('#scrub').addEventListener('input', e => { stopPlay(); liveHide(); S.scrubbing = true; S.at = +e.target.value; if (winOn()) setWin(S.at * dur()); paintRange(e.target); syncTC(); requestPreview(); });
 $('#scrub').addEventListener('change', () => { S.scrubbing = false; S.thumbs = {}; requestPreview(); });
 const cmp = $('#compare');
 cmp.addEventListener('pointerdown', e => { e.preventDefault(); compare(true); });
