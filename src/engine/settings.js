@@ -35,6 +35,7 @@ export const DEFAULTS = {
   contrast: 1.0, brightness: 0.0, edge_sensitivity: 0.5, remove_bg: true, fps: 24, max_seconds: 12,
   dither: true, bold: false, out_width: 960, stable: 0.35,
   sym_set: 'lines', sym_stroke: 0.1, sym_size: 0.85, custom_symbols: null,
+  life: 'off', life_amount: 0.35, life_secs: 3,
 };
 
 const P = (label, s) => [label, s];
@@ -64,9 +65,9 @@ export function applyPreset(key, cur) {
 }
 
 /** The parts of a look worth keeping: everything about the style, nothing about size or timing. */
-const LOOK_DROP = ['cols', 'fps', 'max_seconds', 'out_width', 'src_palette'];
+const LOOK_DROP = ['cols', 'fps', 'max_seconds', 'out_width', 'src_palette', 'life', 'life_amount', 'life_secs'];
 export function lookOf(s) { const o = {}; for (const k in s) if (!LOOK_DROP.includes(k)) o[k] = s[k]; return o; }
-export function applyLook(look, cur) { return { ...cur, ...lookOf(clean({ ...DEFAULTS, ...look })), cols: cur.cols, fps: cur.fps, max_seconds: cur.max_seconds }; }
+export function applyLook(look, cur) { return { ...cur, ...lookOf(clean({ ...DEFAULTS, ...look })), cols: cur.cols, fps: cur.fps, max_seconds: cur.max_seconds, life: cur.life, life_amount: cur.life_amount, life_secs: cur.life_secs }; }
 
 /** "Surprise me": a random but good-looking combination (dark ink on light paper, contrasting neon on dark, true colour...). */
 export function randomLook(cur) {
@@ -103,6 +104,9 @@ export function clean(s) {
   if (!COLOR_MODES.includes(o.color_mode)) o.color_mode = 'solid';
   for (const k of ['fg', 'fg2', 'bg']) if (!(k === 'bg' && o[k] === 'transparent') && !/^#[0-9a-f]{6}$/i.test(o[k])) o[k] = DEFAULTS[k];
   o.charset = String(o.charset || ' #').slice(0, 128);
+  if (!['off', 'sway', 'ripple', 'breathe', 'drift'].includes(o.life)) o.life = 'off';
+  o.life_amount = c(o.life_amount, 0.1, 1, 0.35);
+  o.life_secs = Math.round(c(o.life_secs, 2, 6, 3));
   o.sym_stroke = c(o.sym_stroke, 0.03, 0.3, 0.1);
   o.sym_size = c(o.sym_size, 0.4, 1.2, 0.85);
   o.custom_symbols = o.custom_symbols ? cleanSymbols(o.custom_symbols) : null;

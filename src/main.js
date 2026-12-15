@@ -4,6 +4,7 @@ import { CHARSETS, PALETTE, BACKGROUNDS, DEFAULTS, PRESETS, applyPreset, applyLo
 import { Renderer, loadFonts } from './engine/render.js';
 import { SYMBOL_SETS, librarySymbols, weighted, parseLibraryJson, parseSvgSymbols, libraryJson } from './engine/symbols.js';
 import { openSource } from './io/decode.js';
+import { lifeSource, LIFE_STYLES } from './io/life.js';
 import { FORMATS, GROUPS, ALPHA, SOUND, available, exportAs, stickerWindow } from './io/encode.js';
 import * as T from './tg.js';
 
@@ -97,7 +98,7 @@ function loader(text, p = null) {
 /* ============================================================ state */
 const LS = 'ascii.settings.v4';
 const S = {
-  src: null, name: '', settings: null, preset: localStorage.getItem('ascii.preset') || 'matrix',
+  src: null, base: null, lifeKey: '', name: '', settings: null, preset: localStorage.getItem('ascii.preset') || 'matrix',
   at: 0, tab: 'style', hist: [], fut: [], fmt: localStorage.getItem('ascii.fmt') || 'tgs', sound: true,
   job: null, result: null, playing: false, scrubbing: false, avail: new Set(), frame: null, r: null, rkey: '', thumbs: {}, looks: loadLooks(),
 };
@@ -116,11 +117,11 @@ function set(patch, { hist = true, panel = true } = {}) {
   S.settings = clean({ ...S.settings, ...patch });
   saveSettings(); syncUndo(); syncStage(); renderQuick();
   if (panel) renderPanel(false);
-  requestPreview();
+  requestPreview(); syncLife();
 }
 function undo() { if (!S.hist.length) return; S.fut.push(JSON.stringify(S.settings)); S.settings = JSON.parse(S.hist.pop()); after(); }
 function redo() { if (!S.fut.length) return; S.hist.push(JSON.stringify(S.settings)); S.settings = JSON.parse(S.fut.pop()); after(); }
-function after() { haptic.soft(); saveSettings(); syncUndo(); syncStage(); renderQuick(); renderPanel(false); requestPreview(); }
+function after() { haptic.soft(); saveSettings(); syncUndo(); syncStage(); renderQuick(); renderPanel(false); requestPreview(); syncLife(); }
 function syncUndo() { $('#undo').disabled = !S.hist.length; $('#redo').disabled = !S.fut.length; }
 
 /* ============================================================ start */
@@ -174,8 +175,10 @@ async function openFile(file, label) {
     await loadFonts();
     const src = await openSource(file);
     if (!src.info.width || !src.info.height) throw new Error("Can't read this file");
-    stopPlay(); S.src?.close?.();
-    S.src = src; S.name = label || file.name || 'file'; S.result = null; S.job = null;
+    stopPlay(); S.base?.close?.();
+    S.base = src; S.src = src; S.lifeKey = '';
+    const lk = lifeKey(); if (lk) { S.src = lifeSource(src, lifeParams()); S.lifeKey = lk; }
+     S.name = label || file.name || 'file'; S.result = null; S.job = null;
     loader(false); haptic.ok(); await showEditor();
     if (!S.playing && S.src.info.duration) setTimeout(() => { if (!S.playing && !$('#editor').hidden) togglePlay(true); }, 350);
   } catch (e) { loader(false); fail(e, 'open'); }
@@ -219,6 +222,25 @@ async function frameFor(t) {
 
 /* ============================================================ preview */
 const dur = () => S.src?.info.duration || 0;
+
+/* ============================================================ life: a still that moves */
+const baseStill = () => !!S.base && !S.base.info.duration;
+const lifeParams = () => ({ style: S.settings.life, amount: S.settings.life_amount, secs: S.settings.life_secs });
+const lifeKey = () => baseStill() && S.settings.life !== 'off' ? Object.values(lifeParams()).join() : '';
+async function syncLife() {
+  const key = lifeKey();
+  if (!S.base || S.base.info.duration || key === S.lifeKey) return;
+  S.lifeKey = key;
+  S.src = key ? lifeSource(S.base, lifeParams()) : S.base;
+  stopPlay();
+  $('#scrubRow').hidden = !dur();
+  S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
+  S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
+  renderPanel(false); renderQuick(); requestPreview();
+  buildFrameCache().then(() => { if (!S.playing) requestPreview(); });
+  S.avail = await available(S.src.info);
+  if (dur() && !S.playing) togglePlay(true);
+}
 const clipSec = () => Math.min(dur(), S.settings.max_seconds) || 0;
 let pvBusy = false, pvAgain = false, pvTimer;
 function requestPreview() { cancelAnimationFrame(pvTimer); pvTimer = requestAnimationFrame(doPreview); }
@@ -324,6 +346,7 @@ function renderQuick() {
     ${PALETTE.map(([n, hex]) => `<button class="q-sw press ${solidSel === hex ? 'on' : ''}" style="background:${hex}" data-q="fg" data-v="${hex}" aria-label="${esc(n)}"></button>`).join('')}
     <label class="q-sw pick press ${custom ? 'on' : ''}" ${custom ? `style="background:${s.fg}"` : ''} aria-label="Custom colour">${custom ? '' : ic('pipette')}<input type="color" data-qpick="fg" value="${s.fg}"></label>
     <span class="q-sep"></span>
+    ${baseStill() ? `<button class="q-pill press ${s.life !== 'off' ? 'on' : ''}" data-q="life">${ic('wind')}Life</button>` : ''}
     <button class="q-pill press ${s.color_mode === 'rainbow' ? 'on' : ''}" data-q="rainbow">${ic('rainbow')}Rainbow</button>
     <button class="q-pill press ${s.bg === 'transparent' ? 'on' : ''}" data-q="clear">${ic('square-dashed')}Clear bg</button>
     <button class="q-pill press ${s.glow > 0 ? 'on' : ''}" data-q="glow">${ic('sparkles')}Glow</button>`;
@@ -335,6 +358,7 @@ $('#quick').addEventListener('click', e => {
   const s = S.settings, q = b.dataset.q;
   if (q === 'real') set({ color_mode: 'original' });
   else if (q === 'fg') set({ fg: b.dataset.v, color_mode: ['original', 'rainbow'].includes(s.color_mode) ? 'solid' : s.color_mode });
+  else if (q === 'life') set({ life: s.life === 'off' ? 'sway' : 'off' });
   else if (q === 'rainbow') set({ color_mode: s.color_mode === 'rainbow' ? 'solid' : 'rainbow' });
   else if (q === 'clear') set({ bg: s.bg === 'transparent' ? (S.lastBg || '#000000') : 'transparent' }), S.lastBg = s.bg !== 'transparent' ? s.bg : S.lastBg;
   else if (q === 'glow') set({ glow: s.glow > 0 ? 0 : 0.6 });
@@ -420,15 +444,19 @@ function renderPanel(animate = false, dir = '') {
         ${picker('bg', BACKGROUNDS.some(b => b[1] === s.bg.toLowerCase()) ? null : s.bg)}</div>`) +
       `<div class="switch-row">${ic('moon')}<span>Hide dark</span><button class="switch ${s.remove_bg ? 'on' : ''}" data-act="toggle" data-v="remove_bg" aria-label="Hide dark areas"></button></div>`;
   } else if (S.tab === 'tune') {
-    const still = !dur();
-    h = slider('ruler', 'cols', 16, 200, 2, s.cols) +
+    const still = baseStill(), lifeOn = s.life !== 'off';
+    h = (still ? sec('wind', 'Life', `<div class="chips">${['off', ...Object.keys(LIFE_STYLES)].map(k =>
+          `<button class="chip press ${s.life === k ? 'on' : ''}" data-act="life" data-v="${k}">${k === 'off' ? 'Still' : LIFE_STYLES[k]}</button>`).join('')}</div>` +
+        (lifeOn ? slider('wind', 'life_amount', 0.1, 1, 0.05, s.life_amount) + slider('timer', 'life_secs', 2, 6, 1, s.life_secs) +
+          `<div class="note">${ic('repeat')}<span>Loops with no seam. Stickers use the first 3 s.</span></div>` : '')) : '') +
+      slider('ruler', 'cols', 16, 200, 2, s.cols) +
       slider('sparkles', 'glow', 0, 1.5, 0.05, s.glow) +
       slider('contrast', 'contrast', 0.4, 2.5, 0.05, s.contrast) +
       slider('sun', 'brightness', -0.5, 0.5, 0.02, s.brightness) +
       slider('waves', 'stable', 0, 1, 0.05, s.stable) +
       (s.mode === 'edges' ? slider('pencil-line', 'edge_sensitivity', 0, 1, 0.05, s.edge_sensitivity) : '') +
       slider('gauge', 'fps', 4, 60, 1, s.fps) +
-      (still ? '' : slider('timer', 'max_seconds', 1, 30, 1, s.max_seconds)) +
+      (dur() && !still ? slider('timer', 'max_seconds', 1, 30, 1, s.max_seconds) : '') +
       `<div class="sec" style="margin-top:14px"><div class="toggles">
         ${tog('invert', 'contrast', 'Invert')}${tog('scanlines', 'scan-line', 'CRT')}${tog('bold', 'bold', 'Bold')}
         ${['braille', 'blocks'].includes(s.mode) ? tog('dither', 'grid-3x3', 'Dither') : ''}
@@ -458,7 +486,7 @@ function picker(key, custom) {
 }
 const SLIDE_UI = {
   cols: v => v + ' cols', glow: v => Math.round(v * 100) + '%', contrast: v => (+v).toFixed(2), brightness: v => (v > 0 ? '+' : '') + (+v).toFixed(2),
-  edge_sensitivity: v => Math.round(v * 100) + '%', fps: v => v + ' fps', max_seconds: v => v + ' s', stable: v => Math.round(v * 100) + '%',
+  edge_sensitivity: v => Math.round(v * 100) + '%', fps: v => v + ' fps', max_seconds: v => v + ' s', stable: v => Math.round(v * 100) + '%', life_amount: v => Math.round(v * 100) + '%', life_secs: v => v + ' s',
   sym_stroke: v => Math.round(v * 100) + '%', sym_size: v => Math.round(v * 100) + '%',
 };
 function slider(icon, key, min, max, step, val) {
@@ -521,6 +549,7 @@ $('#panel').addEventListener('click', e => {
   else if (a === 'fg2') set({ fg2: v });
   else if (a === 'bg') set({ bg: v });
   else if (a === 'toggle') set({ [v]: !s[v] });
+  else if (a === 'life') set({ life: v });
   else if (a === 'reset') { S.preset = 'matrix'; set({ ...DEFAULTS }); toast('Reset', 'rotate-ccw'); }
 });
 $('#panel').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'custom') applyCustom(); });
@@ -551,7 +580,7 @@ $('#panel').addEventListener('change', e => {
   const r = e.target;
   if (r.dataset.slide || r.dataset.pick) {
     S.hist.push(r._snap || JSON.stringify(S.settings)); S.fut = []; r._snap = null;
-    saveSettings(); syncUndo(); haptic.soft(); renderQuick();
+    saveSettings(); syncUndo(); haptic.soft(); renderQuick(); syncLife();
     if (r.dataset.pick) renderPanel(false);
   }
 });

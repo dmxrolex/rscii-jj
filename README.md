@@ -64,6 +64,12 @@ angle; 8 angles x 4 weights, and every weight lights about the same amount of in
 tone stays even while the lines flow along grass, hair, water and edges. Cells with no clear direction fall
 back to a density dot. Idea from [yusen-dev/living-ascii](https://github.com/yusen-dev/living-ascii) (MIT).
 
+### Life (stills that move)
+Open a photo and tap **Life** (quick bar, or Tune > Life) to turn it into a seamless loop: Sway, Ripple, Breathe
+or Drift. The picture is warped by smooth fields whose every term repeats a whole number of times per loop,
+so the last frame equals the first (checked: pixel difference 0). It becomes a normal animated source, so
+every export (TGS, GIF, MP4, Lottie...) works unchanged. Idea from living-ascii (MIT).
+
 ### Looks
 **Surprise me** rolls a random but readable combination (dark ink on paper, neon on dark, true colour...).
 **Save look** keeps the current style (not size or timing) on the device (`localStorage`, up to 24) and
