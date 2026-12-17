@@ -114,6 +114,34 @@ async function* pump(source, r, p, raster = true, signal) {
   }
 }
 
+/** Sticker fitters render the same 3 s window several times (one per resolution they try). Decode it once,
+ *  at a reduced size (cells only need a few pixels each), and serve every later pass from memory: the
+ *  decode was most of the time of a TGS export (30-45 ms a frame, again for every try). */
+async function memoWindow(source, fps, sec, start, signal) {
+  if (!source.info.duration) return { source, close() {} };
+  const { width: W, height: H } = source.info, k = Math.min(1, 480 / Math.max(W, H));
+  const w = Math.max(16, Math.round(W * k)), h = Math.max(16, Math.round(H * k));
+  const cache = [];
+  for await (const f of source.frames(fps, sec, start)) {
+    if (signal?.aborted) { cache.forEach(b => b.close?.()); throw new DOMException('Cancelled', 'AbortError'); }
+    cache.push(await createImageBitmap(f, { resizeWidth: w, resizeHeight: h, resizeQuality: 'medium' }));
+    if (cache.length >= Math.round(sec * fps)) break;
+  }
+  if (!cache.length) return { source, close() {} };
+  const at = t => cache[Math.max(0, Math.min(cache.length - 1, Math.round((t - start) * fps)))];
+  const inWin = t => t >= start - 0.5 / fps && t <= start + sec;
+  const memo = {
+    ...source, info: source.info,
+    frameAt: t => (inWin(t) ? Promise.resolve(at(t)) : source.frameAt(t)),
+    async *frames(f2, s2, st2 = 0) {
+      if (!inWin(st2)) { yield* source.frames(f2, s2, st2); return; }
+      const n = Math.max(1, Math.round(Math.min(s2, start + sec - st2) * f2));
+      for (let i = 0; i < n; i++) yield at(st2 + i / f2);
+    },
+  };
+  return { source: memo, close() { cache.forEach(b => b.close?.()); } };
+}
+
 async function makeRenderer(source, s, override = {}, at = null) {
   const r = new Renderer({ ...s, ...override, src_palette: source.info.palette }, source.info.width, source.info.height);
   const info = source.info;
@@ -237,6 +265,13 @@ async function audioOnly(source, s, onProgress) {
 export const STICKER_MAX = 256 * 1024;
 async function sticker(source, s, onProgress, signal, time = 0) {
   const win = stickerWindow(source.info, time);
+  const memo = await memoWindow(source, Math.min(30, Math.max(15, s.fps)), win.sec, win.start, signal);
+  try { return await stickerFit(memo.source, s, onProgress, signal, win); }
+  finally { memo.close(); }
+}
+
+async function stickerFit(source, s, onProgress, signal, win) {
+  const XO = globalThis.__stkOpt || {};   // experiments only (debug builds of the test harness)
   const transparent = s.bg === 'transparent';
   const top = Math.min(30, Math.max(15, s.fps));
   const base = Math.max(s.stable ?? 0.35, 0.45);
@@ -248,11 +283,14 @@ async function sticker(source, s, onProgress, signal, time = 0) {
     { fps: 12, stable: 1, k: 0.55 },
   ].filter((p, i, a) => i === 0 || JSON.stringify(p) !== JSON.stringify(a[i - 1]));
   const LIMIT = STICKER_MAX - 6 * 1024;
+  // Letters need ~6.4 px to stay letters at 512 px. Finer than that, VP9 smears them into noise and spends
+  // its bits on that noise (measured: 120 columns look mushy where 72 are crisp, at the same 225 KB).
+  const ar = source.info.width / source.info.height, legible = Math.round(512 * Math.min(1, ar) / 6.4);
   let best = null, step = 0;
   const total = passes.length * 4;
   for (const pass of passes) {
     const fps = pass.fps;
-    const st = { ...s, stable: pass.stable, cols: Math.max(16, Math.round(s.cols * pass.k)) };
+    const st = { ...s, stable: pass.stable, cols: Math.max(16, Math.round(Math.min(s.cols, legible) * pass.k)) };
     const probe = new Renderer(st, source.info.width, source.info.height);
     const ow = Math.round(st.out_width * 512 / Math.max(probe.width, probe.height));
     const r = await makeRenderer(source, st, { out_width: ow }, win.start);
@@ -268,7 +306,7 @@ async function sticker(source, s, onProgress, signal, time = 0) {
     const encode = async bitrate => {
       const c = mk(w, h), ctx = c.getContext('2d');
       const output = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() });
-      const vsrc = new CanvasSource(c, { codec: 'vp9', bitrate: Math.max(30000, Math.round(bitrate)), keyFrameInterval: 10, latencyMode: 'quality', alpha: transparent ? 'keep' : 'discard' });
+      const vsrc = new CanvasSource(c, { codec: 'vp9', bitrate: Math.max(30000, Math.round(bitrate)), keyFrameInterval: XO.kfi ?? 10, latencyMode: 'quality', alpha: transparent ? 'keep' : 'discard' });
       output.addVideoTrack(vsrc, { frameRate: fps });
       await output.start();
       for (let i = 0; i < frames.length; i++) {
@@ -279,6 +317,7 @@ async function sticker(source, s, onProgress, signal, time = 0) {
       vsrc.close(); await output.finalize();
       return output.target.buffer;
     };
+    if (XO.fixed) { best = { buf: await encode(XO.fixed), fps, w, h, sec: p.sec, cols: st.cols, stable: pass.stable }; frames.forEach(f => f.close()); break; }
     let bitrate = LIMIT * 8 / p.sec * (transparent ? 0.5 : 0.9), fit = null, lastSize = Infinity;
     for (let tries = 0; tries < 4; tries++) {
       step++;
@@ -442,63 +481,128 @@ async function collect(source, s, override, pOpts, onProgress, signal, withColor
 
 const usesColor = s => s.color_mode !== 'solid';
 
-/* .tgs: 512x512, 60 fps timeline, <= 3 s, <= 64 KB gzip.
-   Search for the most detailed result that fits: more characters first, then smoothness.
-   Each try is measured; the next guess is scaled from the closest measurement, so a fit is
-   found in a few builds instead of walking a long ladder. */
+/* .tgs: 512x512, 60 fps timeline, <= 3 s, <= 64 KB gzip, plus Telegram's object-count limits.
+   Search for the most detailed result that fits: more characters first, then calmer flicker, then frame rate.
+   Each render is measured; the next column count is predicted from the measured growth, so a fit is
+   found in a few renders instead of walking a long ladder. */
 async function tgs(source, s, onProgress, signal, time = 0) {
-  const { buildLottie, buildSymbolLottie, loadVectorFont, tgsPack, TGS_MAX } = await import('./vector.js');
+  const { loadVectorFont } = await import('./vector.js');
   const symMode = s.mode === 'symbols';
   const font = symMode ? null : await loadVectorFont(s.bold);
   const win = stickerWindow(source.info, time);
   const still = !source.info.duration;
   const color = usesColor(s);
   const maxCols = Math.max(16, Math.min(s.cols, 72));
+  const memo = await memoWindow(source, still ? 10 : Math.min(30, Math.max(10, s.fps)), win.sec, win.start, signal);
+  try { return await tgsFit(memo.source, s, onProgress, signal, { win, still, color, maxCols, symMode, font }); }
+  finally { memo.close(); }
+}
+
+async function tgsFit(source, s, onProgress, signal, { win, still, color, maxCols, symMode, font }) {
+  const { buildLottie, buildSymbolLottie, tgsPack, TGS_MAX, TGS_BUDGET } = await import('./vector.js');
   const fpsMax = still ? 10 : Math.min(60, Math.max(10, s.fps));
-  const cands = [];
-  for (const cols of [72, 64, 56, 50, 44, 40, 36, 32, 28, 24, 20, 16]) for (const fps of [60, 40, 30, 24, 20, 15, 12, 10]) for (const stable of [0.55, 0.85]) {
-    if (cols > maxCols || fps > fpsMax) continue;
-    cands.push({ cols, fps, stable, score: Math.log(cols) * 2.2 + Math.log(fps) * 1.0 - stable * 0.25 });
-  }
-  cands.sort((a, b) => b.score - a.score);
-  const LIMIT = TGS_MAX - 1024, seen = [];
-  const estimate = c => {   // size ~ cells x changes; take the closest measured point
-    let best = null, bd = Infinity;
-    for (const m of seen) {
-      const d = Math.abs(Math.log(m.cols / c.cols)) + Math.abs(Math.log(m.fps / c.fps)) * 0.6 + Math.abs(m.stable - c.stable);
-      if (d < bd) { bd = d; best = m; }
+  const LIMIT = TGS_MAX - 1024, trail = [], RENDER_CAP = 6;
+  /* What a .tgs pays for is change: every time a cell's letter or colour changes, a new shape group.
+     Measured on real clips (load = share of the tightest Telegram limit):
+       debounce 1 / 3 / 4 / 5 frames at 30 fps  ->  4.6 / 1.45 / 0.83 / 0.58   (48 columns)
+       30 fps + 0.13 s debounce = 0.83   vs   15 fps + the same 0.13 s = 1.14
+     So the first sacrifice is flicker (merge blinks shorter than ~0.1-0.2 s, which you barely see), keeping
+     30 fps and the detail; frame rate only drops as a last resort. Debounce needs no re-render, so each
+     resolution is rendered once and its debounce options are cheap to try. */
+  const RUNS = [[0.1, 0], [0.14, 0.25], [0.2, 0.6]];          // [seconds, score penalty]
+  const levels = [{ fps: Math.min(30, fpsMax), stable: 0.6, runs: RUNS }, { fps: Math.min(15, fpsMax), stable: 0.9, runs: [[0.27, 1]] }, { fps: Math.min(10, fpsMax), stable: 1, runs: [[0.4, 1.6]] }];
+  const score = (cols, pen) => Math.log(cols) * 2.2 - pen - Math.max(0, 28 - cols) * 0.12;
+  let renders = 0, best = null, closest = null;
+
+  /** Render one resolution once; spend the cheap sacrifices (debounce, colours, layout) before giving up on it.
+   *  Returns the load at the strongest allowed debounce (what the column search steers by). */
+  async function attempt(cols, lv) {
+    renders++;
+    const { chars, colors, syms, r, p } = await collect(source, s, { cols, stable: lv.stable }, { fps: lv.fps, seconds: win.sec, start: win.start }, null, signal, color);
+    if (color && !symMode && s.bg !== 'transparent') dropInvisible(chars, colors, hexRgb(s.bg));
+    if (!symMode && !chars.some(f => f.some(row => row.trim()))) throw new Error('Nothing visible to put in a sticker');
+    const build = v => symMode
+      ? buildSymbolLottie({ syms, colors: color ? colors : null, solid: hexRgb(s.fg), symbols: [null, ...r.gs.syms], cols: r.cols, rows: r.rows, fps: lv.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors: v.maxColors, stroke: s.sym_stroke, size: s.sym_size })
+      : buildLottie(font, { chars, colors: color ? colors : null, solid: hexRgb(s.fg), fps: lv.fps, width: 512, height: 512, bg: null, outFps: 60, ...v });
+    let last = null;
+    for (const [sec, pen] of symMode ? [[0, 0]] : lv.runs) {
+      let v = { minRun: symMode ? 1 : Math.max(2, Math.round(lv.fps * sec)), maxColors: color ? 14 : 1, bake: false };
+      let anim = build(v), pk = tgsPack(anim, LIMIT, { skipOver: 2.2 });
+      const tryV = nv => { const a2 = build(nv), p2 = tgsPack(a2, LIMIT); if (p2.load < pk.load) { v = nv; anim = a2; pk = p2; } };
+      const objShare = Math.max(pk.c.items / TGS_BUDGET.items, pk.c.gr / TGS_BUDGET.gr, pk.c.obj / TGS_BUDGET.obj);
+      // outlines drawn in place (no group per letter) roughly halve the objects but double the bytes:
+      // only worth it when the object count, not the size, is what doesn't fit
+      if (pk.load > 1 && pk.load < 2.2 && !pk.estimated && !symMode && objShare > 3 * pk.bytes.length / LIMIT) tryV({ ...v, bake: true });
+      if (pk.load > 1 && pk.load < 1.12 && color) tryV({ ...v, maxColors: 8 });
+      if (!symMode && !pk.c.sh) throw new Error('These characters cannot be drawn in a .tgs · pick another look');
+      trail.push({ cols, fps: lv.fps, stable: lv.stable, debounce: sec, load: +pk.load.toFixed(2), kb: +(pk.bytes.length / LIMIT).toFixed(2), items: pk.c.items, gr: pk.c.gr, sh: pk.c.sh, obj: pk.c.obj, ...v });
+      const res = { bytes: pk.bytes, anim, cols, lv, debounce: sec, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), load: pk.load, score: score(cols, pen) };
+      if (!closest || pk.load < closest.load) closest = res;
+      last = pk.load;
+      if (pk.load <= 1) { if (!best || res.score > best.score) best = res; break; }
+      // a longer debounce cuts the load by ~0.5-0.8x per step (measured): when even an optimistic
+      // 0.55x per remaining step can't reach the limit, skip the rest and change the resolution instead
+      const left = lv.runs.length - 1 - lv.runs.findIndex(x => x[0] === sec);
+      if (pk.load * 0.55 ** left > 1) break;
+      if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     }
-    if (!best) return 0;
-    return best.bytes * (c.cols / best.cols) ** 1.85 * (c.fps / best.fps) ** 0.75 * (1 + (best.stable - c.stable) * 0.5);
-  };
-  let result = null, builds = 0;
-  const trail = [];   // every build tried: what it cost against each Telegram limit
-  for (const c of cands) {
-    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
-    if (seen.length && estimate(c) > LIMIT * 1.08) continue;
-    if (builds >= 9) break;
-    builds++;
-    const { chars, colors, syms, r, p } = await collect(source, s, { cols: c.cols, stable: c.stable }, { fps: c.fps, seconds: win.sec, start: win.start }, null, signal, color);
-    let anim = null, bytes = null, packed = null;
-    for (const maxColors of color ? [14, 10, 7] : [1]) {
-      anim = symMode
-        ? buildSymbolLottie({ syms, colors: color ? colors : null, solid: hexRgb(s.fg), symbols: [null, ...r.gs.syms], cols: r.cols, rows: r.rows, fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors, stroke: s.sym_stroke, size: s.sym_size })
-        : buildLottie(font, { chars, colors: color ? colors : null, solid: hexRgb(s.fg), fps: c.fps, width: 512, height: 512, bg: null, outFps: 60, maxColors });
-      packed = tgsPack(anim, LIMIT); bytes = packed.bytes;
-      if (packed.load <= 1) break;
-    }
-    seen.push({ ...c, bytes: packed.load * LIMIT });       // effective size: whichever limit is tighter
-    onProgress(Math.min(0.95, builds / 6));
-    const why = { kb: +(bytes.length / LIMIT).toFixed(2), items: packed.c.items, gr: packed.c.gr, sh: packed.c.sh, obj: packed.c.obj };
-    trail.push({ cols: c.cols, fps: c.fps, stable: c.stable, load: +packed.load.toFixed(2), ...why });
-    if (packed.load <= 1) { result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), load: packed.load, why: trail }; break; }
-    if (!result || packed.load < result.load) result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), over: true, load: packed.load, why: trail };
+    onProgress(Math.min(0.95, renders / 5));
     await tick();
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    return last;
   }
-  const { bytes, c } = result, kb = Math.round(bytes.length / 1024);
-  if (result.over) throw new Error(`Too busy for a 64 KB sticker (${kb} KB) · try Outline mode or fewer characters`);
-  const meta = { cols: c.cols, rows: result.rows, fps: c.fps, sec: result.sec, kb, limitKb: 64, start: win.start, trimmed: win.trimmed, lottie: result.anim, stable: c.stable, builds, load: result.load ?? null, why: result.why };
-  return [bytes, `${c.cols}×${result.rows} · ${c.fps} fps · ${result.sec} s · ${kb} KB`, meta];
+  // load grows like cols^e (e ~2..4, fitted from the renders so far); aim for ~90% of the tightest limit
+  let expo = 2.6;
+  const predict = (cols, load) => Math.max(8, Math.min(maxCols, 2 * Math.round(cols * (0.9 / load) ** (1 / expo) / 2)));
+
+  for (const lv of levels) {
+    // a readable fit ends the search; a sub-28-column one may lose to a calmer level with more detail
+    if (renders >= RENDER_CAP || best && (best.cols >= 28 || lv !== levels[1])) break;
+    let cols = lv === levels[0] ? maxCols : Math.min(maxCols, closest ? closest.cols : maxCols), lo = 0, hi = Infinity, prev = null;
+    while (renders < RENDER_CAP && cols > lo && cols < hi && cols >= 8) {
+      const load = await attempt(cols, lv);
+      if (prev && prev.cols !== cols) expo = Math.max(1.5, Math.min(5, Math.log(load / prev.load) / Math.log(cols / prev.cols))) || expo;
+      prev = { cols, load };
+      if (load <= 1) { lo = cols; if (cols >= maxCols || load > 0.8) break; } else hi = cols;
+      let next = predict(cols, load);
+      if (next >= hi) next = hi - 2;
+      if (next <= lo) break;
+      if (load <= 1 && next - cols < 4) break;      // a couple of columns more isn't worth another render
+      cols = next;
+    }
+    if (!best && lv === levels[0] && lo === 0 && hi <= 12) continue;
+  }
+  if (!best && closest) {     // last resort: shrink at the calmest level until it fits
+    const lv = levels[levels.length - 1];
+    for (let cols = Math.min(closest.cols - 2, 24); cols >= 8 && !best; cols -= 4) await attempt(cols, lv);
+  }
+  if (!best) {
+    const kb = Math.round((closest?.bytes.length || 0) / 1024);
+    throw Object.assign(new Error(`Too busy for a 64 KB sticker (${kb} KB) · try Outline mode or fewer characters`), { trail });
+  }
+  const kb = Math.round(best.bytes.length / 1024);
+  const meta = { cols: best.cols, rows: best.rows, fps: best.lv.fps, sec: best.sec, kb, limitKb: 64, start: win.start, trimmed: win.trimmed, lottie: best.anim, stable: best.lv.stable, debounce: best.debounce, builds: renders, load: +best.load.toFixed(2), why: trail };
+  return [best.bytes, `${best.cols}×${best.rows} · ${best.lv.fps} fps · ${best.sec} s · ${kb} KB`, meta];
+}
+
+/** .tgs has no background behind the letters (it sits on the chat): a letter coloured almost exactly like the
+ *  look's background was invisible in the design, so leave it out instead of paying for it. */
+function dropInvisible(chars, colors, bg) {
+  const lb = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
+  chars.forEach((rows, f) => {
+    const col = colors[f], C = [...rows[0]].length;
+    for (let r = 0; r < rows.length; r++) {
+      const row = [...rows[r]];
+      let changed = false;
+      for (let c = 0; c < row.length; c++) {
+        if (row[c] === ' ') continue;
+        const i = (r * C + c) * 3, dr = col[i] - bg[0], dg = col[i + 1] - bg[1], db = col[i + 2] - bg[2];
+        const dl = Math.abs(0.2126 * col[i] + 0.7152 * col[i + 1] + 0.0722 * col[i + 2] - lb);
+        if (dl < 0.07 && dr * dr + dg * dg + db * db < 0.02) { row[c] = ' '; changed = true; }
+      }
+      if (changed) rows[r] = row.join('');
+    }
+  });
 }
 
 async function lottie(fmt, source, s, onProgress, signal) {

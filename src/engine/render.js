@@ -302,38 +302,53 @@ export class Renderer {
   }
 
   edgeField(src) {
-    const C = this.cols, R = this.rows, W = C * 4, H = R * 8;
+    const C = this.cols, R = this.rows, W = C * 4, H = R * 8, N = W * H;
     const sm = sample(src, W, H);
     const hasA = sm.a.some(v => v < 0.99);
-    const chans = this.s.color_mode === 'original'
-      ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(w => i => this.tone(sm.r[i] * w[0] + sm.g[i] * w[1] + sm.b[i] * w[2]))
-      : [i => this.tone(luma(sm.r[i], sm.g[i], sm.b[i]))];
-    const mag = new Float32Array(W * H), bin = new Uint8Array(W * H);
-    for (const ch of chans) this.edgeChannel(ch, sm, hasA, W, H, mag, bin);
+    const mag = new Float32Array(N), bin = new Uint8Array(N);
+    const L = (this._eL ||= new Float32Array(N)).length === N ? this._eL : (this._eL = new Float32Array(N));
+    const T = (this._eT ||= new Float32Array(N)).length === N ? this._eT : (this._eT = new Float32Array(N));
+    const weights = this.s.color_mode === 'original' ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : [null];
+    for (const w of weights) {
+      for (let i = 0; i < N; i++) {
+        const v = w ? sm.r[i] * w[0] + sm.g[i] * w[1] + sm.b[i] * w[2] : luma(sm.r[i], sm.g[i], sm.b[i]);
+        L[i] = hasA && sm.a[i] <= 0.4 ? 0 : this.tone(v);
+      }
+      this.edgeChannel(L, T, W, H, mag, bin);
+    }
     return { mag, bin, W, H };
   }
 
-  /** Blur + Sobel one channel; keep the strongest edge per pixel across channels. */
-  edgeChannel(chan, sm, hasA, W, H, mag, bin) {
-    let L = new Float32Array(W * H);
-    for (let i = 0; i < L.length; i++) L[i] = chan(i) * (hasA ? (sm.a[i] > 0.4 ? 1 : 0) : 1);
-    // separable gaussian, sigma 1
-    const k = [0.0545, 0.2442, 0.4026, 0.2442, 0.0545], T = new Float32Array(W * H);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      let s = 0; for (let j = -2; j <= 2; j++) s += k[j + 2] * L[y * W + Math.min(W - 1, Math.max(0, x + j))]; T[y * W + x] = s;
+  /** Blur + Sobel one channel (in L, T is scratch); keep the strongest edge per pixel across channels.
+   *  Hot path (3x per frame for colour edges): no per-pixel closures, clamping only at the borders,
+   *  and the 4 direction bins come from slope comparisons instead of atan2. */
+  edgeChannel(L, T, W, H, mag, bin) {
+    const k0 = 0.0545, k1 = 0.2442, k2 = 0.4026;          // separable gaussian, sigma 1
+    for (let y = 0; y < H; y++) {
+      const o = y * W;
+      for (let x = 0; x < W; x++) {
+        const xm2 = x > 1 ? x - 2 : 0, xm1 = x > 0 ? x - 1 : 0, xp1 = x < W - 1 ? x + 1 : W - 1, xp2 = x < W - 2 ? x + 2 : W - 1;
+        T[o + x] = k0 * (L[o + xm2] + L[o + xp2]) + k1 * (L[o + xm1] + L[o + xp1]) + k2 * L[o + x];
+      }
     }
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      let s = 0; for (let j = -2; j <= 2; j++) s += k[j + 2] * T[Math.min(H - 1, Math.max(0, y + j)) * W + x]; L[y * W + x] = s;
+    for (let y = 0; y < H; y++) {
+      const om2 = (y > 1 ? y - 2 : 0) * W, om1 = (y > 0 ? y - 1 : 0) * W, o = y * W, op1 = (y < H - 1 ? y + 1 : H - 1) * W, op2 = (y < H - 2 ? y + 2 : H - 1) * W;
+      for (let x = 0; x < W; x++) L[o + x] = k0 * (T[om2 + x] + T[op2 + x]) + k1 * (T[om1 + x] + T[op1 + x]) + k2 * T[o + x];
     }
-    const at = (x, y) => L[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))];
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) / 8;
-      const gy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) / 8;
-      const m = Math.hypot(gx, gy), o = y * W + x;
-      if (m <= mag[o]) continue;
-      mag[o] = m;
-      let ang = Math.atan2(gy, gx); if (ang < 0) ang += Math.PI;
-      bin[o] = Math.round(ang / (Math.PI / 4)) % 4;
+    const TAN = 0.41421356;                                // tan(22.5°)
+    for (let y = 0; y < H; y++) {
+      const a = (y > 0 ? y - 1 : 0) * W, m = y * W, c = (y < H - 1 ? y + 1 : H - 1) * W;
+      for (let x = 0; x < W; x++) {
+        const xl = x > 0 ? x - 1 : 0, xr = x < W - 1 ? x + 1 : W - 1;
+        const gx = (L[a + xr] + 2 * L[m + xr] + L[c + xr] - L[a + xl] - 2 * L[m + xl] - L[c + xl]) / 8;
+        const gy = (L[c + xl] + 2 * L[c + x] + L[c + xr] - L[a + xl] - 2 * L[a + x] - L[a + xr]) / 8;
+        const mm = Math.sqrt(gx * gx + gy * gy), o = m + x;
+        if (mm <= mag[o]) continue;
+        mag[o] = mm;
+        const ax = gx < 0 ? -gx : gx, ay = gy < 0 ? -gy : gy;
+        // same bins as round(atan2 folded to [0, pi) / 45°) % 4
+        bin[o] = ay <= TAN * ax ? 0 : ax <= TAN * ay ? 2 : (gx > 0) === (gy > 0) ? 1 : 3;
+      }
     }
   }
 

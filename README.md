@@ -58,8 +58,8 @@ play / pause, and a **Life** chip on photos.
 `.tgs` is gzipped Lottie: 512×512, 60 fps, ≤ 3 s, ≤ 64 KB, and no text layers, masks, images, effects,
 expressions… So each character is drawn as its **glyph outline** (bezier paths from the bundled DejaVu
 Sans Mono via opentype.js) with only shape layers, groups, fills and transforms. Each cell is run-length
-encoded over time, and runs that share a time span share one layer. If the file is still over 64 KB, the
-exporter steps down detail, fps and then length, and shows what it used.
+encoded over time, and runs that share a time span share one layer. Braille isn't in the font, so its dots
+are drawn as small circles.
 
 ### Telegram's hidden TGS limit
 Besides ≤ 64 KB, Telegram's validator rejects stickers with too many shape objects (it answers
@@ -68,10 +68,41 @@ items passed, 14k failed; keyframe count and raw JSON size don't matter. The TGS
 *and* shape items, so exports are always accepted as stickers. If Telegram still refuses one, the bot says
 why in the caption and the reason is logged in the `errors` table.
 
+### How the TGS fitter spends 64 KB (measured)
+Stress-tested on 7 sources (dark sparse video, busy waterfall, cartoon, fractal zoom, photo, Lottie, WebP)
+× 7 looks; `load` = share of the tightest Telegram limit.
+* **What costs is change, not pictures.** A cell whose letter or colour changes needs a new shape group.
+  A dark jellyfish clip has only ~340 visible letters a frame, yet 13k groups at 72 columns, because
+  letters flickered every other frame.
+* **Debounce first.** Merging blinks shorter than a few frames roughly halves the load per frame of
+  debounce (1 / 3 / 4 / 5 frames → 4.6 / 1.45 / 0.83 / 0.58 at 48 columns). At the same time window,
+  30 fps + debounce beats lowering the frame rate (0.83 vs 1.14), and still areas stay exact. The fitter
+  tries 0.10 → 0.14 → 0.20 s, then 15 and 10 fps only as a last resort.
+* **Detail next.** Size grows like columns^2–4 (fitted from each export's own renders), so the fitter
+  predicts the column count that lands at ~90 % and needs 2–4 renders, not a long ladder. Under 28
+  columns a picture stops reading, so a calmer frame rate is tried there instead.
+* **Invisible letters are dropped.** A .tgs has no background: letters coloured like the look's background
+  were invisible in the design and are left out.
+* **Tried and rejected:** drawing outlines in place without a group per letter halves the objects but
+  doubles the gzip size (identical glyph outlines compress very well). It is only used when the object
+  count, not the size, is what doesn't fit.
+* **Busy footage is the format's ceiling.** A waterfall changes every cell for real, so debounce saves only
+  10–20 % and the result stays around 20–26 columns. A video sticker suits it far better.
+* Each export decodes the 3 s window once (at ≤ 480 px) and every try reuses it.
+* Results: dark jellyfish 72×37 at 30 fps (was 28–32 columns at 20–24 fps), glyph field 52 columns (was 20),
+  inked colour 42 (was 24), Braille works (was an empty file).
+
 ### Video sticker
 VP9 WebM, longest side 512 px, ≤ 3 s, ≤ 30 fps, no audio, ≤ 256 KB. The exporter searches bitrate first; when
 the encoder can't go lower (busy text hits VP9's floor) it calms the content instead: steadier glyphs, then
 lower fps, then slightly fewer columns, so it always fits.
+* **Letters need ~6.4 px at 512 px.** Finer than that, VP9 smears them into noise and spends its bits on the
+  noise: 120 columns look mushy where 72 are crisp at the same 225 KB. Video stickers use at most ~80
+  columns (fewer for portrait clips). That also let busy transparent clips keep 30 fps instead of 20, and
+  one that used to fail fit.
+* **Tried and rejected:** more keyframes vs. one (mediabunny's interval is in seconds; a 3 s sticker already
+  has a single keyframe). Bleeding colour under transparent pixels made files 0–21 % bigger; black under
+  transparency is already the cheapest.
 
 ### Stickers from long clips
 Telegram stickers are at most 3 s. For a longer clip the export uses **the 3 s starting at the timeline
@@ -172,17 +203,14 @@ everywhere.
 The interface follows Apple's iOS 26 *Liquid Glass* idea: controls that float over the picture are clear
 glass, not grey boxes.
 * **Material** (every browser): a light blur with strong saturation, a dark tint over the picture so white labels
-  stay readable, and a bright specular rim plus a soft lift shadow. The rim is made of inset shadows, not gradients.
+  stay readable, and a soft specular rim plus a lift shadow. The rim is made of blurred inset shadows (no
+  gradients, no hairline rings, which alias into rough edges on 1× or zoomed screens).
   The toolbar, tab bar, menu, sheets and toasts use the same rim, so the chrome reads as one family.
-* **Lensing** (Chromium: Telegram on Android and desktop): `src/ui/glass.js` builds a displacement map for each
-  control's rounded shape and uses it in `backdrop-filter: url(#…)`. The ASCII behind a button bends at its edge
-  like a real lens. WebKit (iPhone, Mac) doesn't support url() filters there yet, so it keeps the plain material.
 * **Motion**: glass buttons grow and brighten under the finger instead of sinking. The tab highlight stretches
   like gel while it slides.
 * **Sounds** (`src/ui/sound.js`): quiet glassy ticks, a soft pop when a menu opens, a two-note chime when an
   export is ready and a low thud on errors. They are synthesised with Web Audio (no files, no licences) and
-  played together with the matching haptic. Turn them off with the speaker button on the start screen. On
-  iPhone they also follow the silent switch.
+  played together with the matching haptic. On iPhone they follow the silent switch.
 * **Accessibility**: with *Reduce transparency* or forced colours the surfaces turn solid. With *Reduce motion*
   nothing stretches.
 
@@ -190,7 +218,7 @@ glass, not grey boxes.
 ```
 src/engine/   render.js (glyph atlas, shape vectors, edges, braille, colour, glow) · settings.js
 src/io/       decode.js (mediabunny, ImageDecoder, gifuct, lottie-web) · encode.js (all exports) · vector.js (Lottie/TGS)
-src/main.js   UI · src/tg.js Telegram glue · src/ui/ CSS, Lucide icons, glass.js (lensing), sound.js (UI sounds)
+src/main.js   UI · src/tg.js Telegram glue · src/ui/ CSS, Lucide icons, sound.js (UI sounds)
 tgcloud/      schema.js · handlers/ (message, callback_query) · endpoints/ (me, saveSettings, putChunk, deliver, getSource, askFile, logError)
 ```
 Fonts: DejaVu Sans Mono (`public/fonts/DejaVu-LICENSE.txt`). Icons: Lucide (ISC). Libraries:

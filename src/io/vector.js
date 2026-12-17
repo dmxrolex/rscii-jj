@@ -28,7 +28,9 @@ function glyphShapes(font, ch, cellW, cache) {
   const hhea = font.tables.hhea, adv = font.charToGlyph('M').advanceWidth;
   const s = cellW / adv, asc = hhea.ascender * s;
   let shapes = [];
-  if (ch !== ' ' && font.charToGlyphIndex(ch) > 0) {
+  const cp = ch.codePointAt(0);
+  if (cp > 0x2800 && cp <= 0x28ff) shapes = brailleDots(cp - 0x2800, cellW, (hhea.ascender - hhea.descender) * s);
+  else if (ch !== ' ' && font.charToGlyphIndex(ch) > 0) {
     const path = font.charToGlyph(ch).getPath(0, asc, font.unitsPerEm * s);
     let cur = null;
     const close = () => {
@@ -57,6 +59,36 @@ function glyphShapes(font, ch, cellW, cache) {
   }
   const out = { json: JSON.stringify(shapes), cellH: (hhea.ascender - hhea.descender) * s };
   cache.set(key, out);
+  return out;
+}
+
+/* Braille patterns are not in the bundled font: draw each raised dot as a small circle (4 bezier points).
+   Dot bits: 1-3 left column top to bottom, 4-6 right column, 7 left bottom, 8 right bottom. */
+const BRAILLE_POS = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [0, 3], [1, 3]];
+function brailleDots(bits, cellW, cellH) {
+  const rad = Math.min(cellW / 4, cellH / 8) * 0.78, K = 0.5523 * rad, out = [];
+  BRAILLE_POS.forEach(([x, y], b) => {
+    if (!(bits >> b & 1)) return;
+    const cx = cellW * (x + 0.5) / 2, cy = cellH * (y + 0.5) / 4;
+    out.push({ ty: 'sh', ks: { a: 0, k: { c: true,
+      v: [[cx, cy - rad], [cx + rad, cy], [cx, cy + rad], [cx - rad, cy]].map(p => p.map(r1)),
+      i: [[-K, 0], [0, -K], [K, 0], [0, K]].map(p => p.map(r1)),
+      o: [[K, 0], [0, K], [-K, 0], [0, -K]].map(p => p.map(r1)) } } });
+  });
+  return out;
+}
+
+/** Merge glyph runs shorter than minRun frames into the run before them: brief flicker (A B A, a letter
+ *  blinking off for a frame) costs a whole new shape group in a .tgs but is barely visible. */
+function debounce(keys, minRun) {
+  if (minRun <= 1 || keys.length < 3) return keys;
+  const out = keys.slice();
+  let i = 0;
+  while (i < out.length) {
+    let e = i + 1; while (e < out.length && out[e] === out[i]) e++;
+    if (i > 0 && e - i < minRun && (e < out.length || e - i < minRun - 1)) for (let k = i; k < e; k++) out[k] = out[i - 1];
+    i = e;
+  }
   return out;
 }
 
@@ -121,7 +153,7 @@ function quantize(colors, visible, max) {
 /**
  * chars: Array<string[]> (rows per frame), colors: Float32Array[] | null, solid: [r,g,b] 0..1
  */
-export function buildLottie(font, { chars, colors, solid, fps, width, height, bg, outFps = 60, maxColors = 12 }) {
+export function buildLottie(font, { chars, colors, solid, fps, width, height, bg, outFps = 60, maxColors = 12, minRun = 1, bake = false }) {
   const n = chars.length, R = chars[0].length, C = [...chars[0][0]].length;
   const cache = new Map();
   let cellW = width / C;
@@ -138,11 +170,12 @@ export function buildLottie(font, { chars, colors, solid, fps, width, height, bg
   const ticks = outFps / fps, total = Math.round(n * ticks);
   const buckets = new Map();
   for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+    const ks = debounce(Array.from({ length: n }, (_, f) => key(f, r, c)), minRun);
     let f = 0;
     while (f < n) {
-      const k = key(f, r, c);
+      const k = ks[f];
       let e = f + 1;
-      while (e < n && key(e, r, c) === k) e++;
+      while (e < n && ks[e] === k) e++;
       if (k) {
         const span = Math.round(f * ticks) + ':' + (e < n ? Math.round(e * ticks) : total);
         if (!buckets.has(span)) buckets.set(span, new Map());
@@ -162,7 +195,12 @@ export function buildLottie(font, { chars, colors, solid, fps, width, height, bg
       const sep = k.lastIndexOf('|'), ch = k.slice(0, sep), ci = +k.slice(sep + 1);
       const shapes = JSON.parse(glyphShapes(font, ch, cellW, cache).json);
       if (!shapes.length) continue;
-      const occ = cells.map(([r, c]) => ({ ty: 'gr', it: [...shapes, tr(ox + c * cellW, oy + r * cellH)] }));
+      // grouped: one group + transform per letter (repeats compress well under gzip)
+      // baked: the outline moved to its cell, no group or transform (far fewer objects, bigger numbers)
+      const occ = bake
+        ? cells.flatMap(([r, c]) => { const dx = ox + c * cellW, dy = oy + r * cellH;
+            return shapes.map(sh => ({ ty: 'sh', ks: { a: 0, k: { ...sh.ks.k, v: sh.ks.k.v.map(([x, y]) => [r1(x + dx), r1(y + dy)]) } } })); })
+        : cells.map(([r, c]) => ({ ty: 'gr', it: [...shapes, tr(ox + c * cellW, oy + r * cellH)] }));
       const col = q.pal[ci].map(v => Math.round(v * 1000) / 1000);
       items.push({ ty: 'gr', it: [...occ, { ty: 'fl', c: { a: 0, k: [...col, 1] }, o: { a: 0, k: 100 }, r: 1 }, tr(0, 0)] });
     }
@@ -196,11 +234,15 @@ export function tgsComplexity(a) {
   return c;
 }
 /** gzip bytes + how full the sticker is against both limits (1 = at the limit). */
-export function tgsPack(a, limit) {
-  const raw = lottieBytes(a), bytes = gz9(raw), c = tgsComplexity(a), B = TGS_BUDGET;
+export function tgsPack(a, limit, { skipOver = Infinity } = {}) {
+  const raw = lottieBytes(a), c = tgsComplexity(a), B = TGS_BUDGET;
   let obj = 0; for (let i = 0; i < raw.length; i++) if (raw[i] === 123) obj++;      // '{' (no strings contain one)
   c.obj = obj;
-  return { bytes, raw: raw.length, c, load: Math.max(bytes.length / limit, c.items / B.items, c.gr / B.gr, c.sh / B.sh, obj / B.obj) };
+  const counts = Math.max(c.items / B.items, c.gr / B.gr, c.sh / B.sh, obj / B.obj);
+  // far over on object counts alone: skip the (slow, multi-MB) gzip, the answer is "no" either way
+  if (counts > skipOver) return { bytes: new Uint8Array(0), raw: raw.length, c, load: counts, estimated: true };
+  const bytes = gz9(raw);
+  return { bytes, raw: raw.length, c, load: Math.max(bytes.length / limit, counts) };
 }
 export const dotLottieBytes = a => zipSync({
   'manifest.json': strToU8(JSON.stringify({ version: '1', generator: 'ASCII Studio', animations: [{ id: 'ascii' }] })),

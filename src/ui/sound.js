@@ -1,12 +1,7 @@
 // Tiny UI sounds, synthesised with Web Audio: no audio files to load or license.
 // Glassy and very quiet, in the spirit of iOS system clicks. On iPhone, Web Audio follows the
-// silent switch, so a muted phone stays silent. Users can turn sounds off; the choice is remembered.
+// silent switch, so a muted phone stays silent.
 let ctx = null, master = null, last = 0;
-const KEY = 'ascii.sounds';
-export const sounds = {
-  get on() { return localStorage.getItem(KEY) !== '0'; },
-  set on(v) { localStorage.setItem(KEY, v ? '1' : '0'); },
-};
 
 function ac() {
   if (ctx) { if (ctx.state === 'suspended') ctx.resume().catch(() => {}); return ctx; }
@@ -32,7 +27,6 @@ function ping(f0, f1, dur, vol, at = 0, type = 'sine') {
 }
 
 function play(kind) {
-  if (!sounds.on) return;
   const now = performance.now();
   if ((kind === 'tick' || kind === 'soft') && now - last < 55) return;   // sliders: at most ~18 ticks a second
   last = now;

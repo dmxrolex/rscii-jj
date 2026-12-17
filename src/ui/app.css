@@ -671,16 +671,17 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
 /* ===================================================================== liquid glass
    iOS 26-style material for everything that floats: a clear, lightly blurred, saturated pane with a
    bright specular rim instead of a heavy frosted sheet. No gradients: the rim and sheen are inset
-   shadows. Chromium also bends the picture at the rounded edge (src/ui/glass.js sets the lens filter inline). */
+   shadows, blurred so the rounded edge stays smooth at any zoom. */
 :root {
   --lg-blur: blur(10px) saturate(190%) brightness(1.05);
-  --lg-rim: inset 0 1px .5px rgba(255,255,255,.5), inset 0 -1px .5px rgba(255,255,255,.12), inset 0 0 0 .5px rgba(255,255,255,.2), inset 0 0 14px rgba(255,255,255,.07);
+  /* soft, blurred rim light only: hard hairline rings alias into a rough edge on 1x / zoomed screens */
+  --lg-rim: inset 0 1px 2px rgba(255,255,255,.26), inset 0 -1px 2px rgba(255,255,255,.05), inset 0 0 3px rgba(255,255,255,.1), inset 0 0 14px rgba(255,255,255,.05);
   --lg-lift: 0 8px 22px rgba(0,0,0,.3), 0 1px 3px rgba(0,0,0,.22);
   --lg-tint: rgba(16,16,20,.36);         /* over the picture: always a dark tint so white labels stay readable */
   --lg-ui: color-mix(in srgb, var(--surface) 58%, transparent);
 }
 :root.light {
-  --lg-rim: inset 0 1px .5px rgba(255,255,255,.95), inset 0 -1px .5px rgba(255,255,255,.55), inset 0 0 0 .5px rgba(0,0,0,.07), inset 0 0 14px rgba(255,255,255,.45);
+  --lg-rim: inset 0 1px 2px rgba(255,255,255,.9), inset 0 -1px 2px rgba(255,255,255,.4), inset 0 0 3px rgba(0,0,0,.06), inset 0 0 14px rgba(255,255,255,.4);
   --lg-lift: 0 8px 22px rgba(0,0,0,.12), 0 1px 3px rgba(0,0,0,.08);
   --lg-ui: color-mix(in srgb, #fff 62%, transparent);
 }
@@ -711,15 +712,16 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
   transform: scale(1.12); filter: brightness(1.2); transition: transform .12s var(--ease), filter .12s; }
 .target.press:active, .target.press.down { transform: scale(1.03); filter: brightness(1.15); }
 
-.ui-snd { position: absolute; top: calc(14px + var(--safe-t)); left: 16px; width: 36px; height: 36px; background: var(--lg-ui); color: var(--text); }
-.ui-snd i[data-i] { width: 18px; height: 18px; }
-.ui-snd.off { color: var(--muted); }
 
 /* accessibility: solid surfaces when transparency is reduced or colours are forced; no stretching when motion is reduced */
 @media (prefers-reduced-transparency: reduce) {
   .stage-btn, .stage-chip, .stage-status, .stage-hint, .stage-flash, .stage-badge { background: rgb(22,22,26); }
-  .toast, .dock, .menu, .ui-snd { background: var(--surface); }
+  .toast, .dock, .menu { background: var(--surface); }
   .stage-btn, .stage-chip, .stage-status, .stage-hint, .stage-flash, .stage-badge, .toast, .dock, .menu { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
 @media (forced-colors: active) { .stage-btn, .stage-chip, .stage-status, .stage-badge, .stage-flash, .toast { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; } }
 @media (prefers-reduced-motion: reduce) { .dock-thumb.gel { animation: none; } .stage-btn.press:active, .stage-chip.press:active, .icon-btn.press:active, .play-btn.press:active { transform: none; } }
+
+/* no visible scrollbars anywhere: panels still scroll by touch, wheel and trackpad */
+* { scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; width: 0; height: 0; }

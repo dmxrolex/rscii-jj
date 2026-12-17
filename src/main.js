@@ -8,8 +8,6 @@ import { lifeSource, LIFE_STYLES } from './io/life.js';
 import { cropSource, isSquare } from './io/crop.js';
 import { FORMATS, ALPHA, SOUND, available, exportAs, stickerWindow } from './io/encode.js';
 import * as T from './tg.js';
-import { lens } from './ui/glass.js';
-import { sounds } from './ui/sound.js';
 
 const { haptic, inTG, tg } = T;
 const DEBUG = new URLSearchParams(location.search).has('debug');
@@ -1281,12 +1279,6 @@ $('#sheetBody').addEventListener('click', async e => {
 });
 $('#packsBtn').onclick = () => { haptic.tap(); openPacks(); };
 
-/* ---- UI sounds on/off (start screen) */
-const renderUiSnd = () => { const b = $('#uiSnd'); b.innerHTML = ic(sounds.on ? 'volume-2' : 'volume-x'); hydrate(b); b.classList.toggle('off', !sounds.on); b.setAttribute('aria-pressed', String(sounds.on)); };
-$('#uiSnd').onclick = () => { sounds.on = !sounds.on; renderUiSnd(); haptic.tap(); toast(sounds.on ? 'Sounds on' : 'Sounds off', sounds.on ? 'volume-2' : 'volume-x'); };
-renderUiSnd();
-// real glass lensing (Chromium) for the controls that float over the picture
-lens(...['#lifeChip', '#sndChip', '#status', '#busy', '#flash', '#toast'].map(q => $(q)).filter(Boolean), ...$$('.stage-btn'));
 
 /* ---- line-symbol libraries: import (Grider library.json / SVG), export */
 $('#libfile').onchange = async e => {
