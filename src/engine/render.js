@@ -344,7 +344,13 @@ export class Renderer {
     let hasA = false; for (let i = 0; i < n; i++) if (cell.a[i] < 0.99) { hasA = true; break; }
     const cl = new Float32Array(n);
     for (let i = 0; i < n; i++) cl[i] = this.tone(luma(cell.r[i], cell.g[i], cell.b[i]));
-    if (s.pop > 0) localContrast(cl, C, R, s.pop);
+    let ccl = cl;
+    if (s.pop > 0) {
+      const src = Float32Array.from(cl);
+      localContrast(cl, C, R, s.pop);
+      // colours keep the full brightness; only the glyph weight of flat highlights is thinned
+      if (s.mode !== 'edges') { ccl = (this.ccl ||= new Float32Array(n)); ccl.set(cl); thinFlat(cl, src, C, R, s.pop); }
+    }
     const idx = this.idx, empty = this.empty;
     empty.fill(0); this.eidx.fill(-1);
 
@@ -456,7 +462,7 @@ export class Renderer {
       }
     }
 
-    this.colors(cell, cl, t);
+    this.colors(cell, ccl, t);
     this.pIdx.set(idx); this.pE.set(this.eidx); this.pEmpty.set(empty); this.pCol.set(this.col); this.hasPrev = true;
     if (!raster) return null;
     this.raster();
@@ -573,6 +579,22 @@ function localContrast(v, C, R, k) {
   for (let c = 0; c < C; c++) { let a = 0;
     for (let r = -rad; r < R; r++) { a += tmp[Math.min(R - 1, Math.max(0, r + rad)) * C + c]; if (r - rad - 1 >= 0) a -= tmp[(r - rad - 1) * C + c]; else if (r >= 0) a -= tmp[c]; if (r >= 0) bl[r * C + c] = a / (2 * rad + 1); } }
   for (let i = 0; i < v.length; i++) { const x = v[i] + (v[i] - bl[i]) * k * 1.6; v[i] = x < 0 ? 0 : x > 1 ? 1 : x; }
+}
+
+/** Flat highlights (sky, white water, walls) would be a solid wall of the heaviest letters. Where a bright cell
+ *  has almost no fine detail around it, lighten its glyph towards the middle of the ramp: the colour still says
+ *  "bright", and the lighter letters let the texture breathe. Detailed bright areas are left alone. */
+function thinFlat(v, src, C, R, k) {
+  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+    const i = r * C + c, t = v[i];
+    if (t < 0.45) continue;
+    const x = src[i];
+    let d = 0, m = 0;
+    if (c > 0) { d += Math.abs(x - src[i - 1]); m++; } if (c < C - 1) { d += Math.abs(x - src[i + 1]); m++; }
+    if (r > 0) { d += Math.abs(x - src[i - C]); m++; } if (r < R - 1) { d += Math.abs(x - src[i + C]); m++; }
+    const flat = Math.max(0, 1 - (d / m) * 6), hi = Math.min(1, (t - 0.45) / 0.35), w = Math.min(0.9, k * 1.6) * flat * hi;
+    v[i] = t - (t - 0.36) * w;
+  }
 }
 
 /** Stable pseudo-random 0..1 for (cell, step): same input, same letter, so preview and export match. */

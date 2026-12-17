@@ -104,6 +104,8 @@ Four looks studied from hand-made ASCII videos:
 * **Colour grade** (picture's own colours): colours are made richer (saturation), brightness follows the glyph's
   tone so dark areas stay dark, and **local contrast** (`pop`) pushes each cell away from its neighbourhood, so
   bright, flat footage (sky, sea, white water) shows its structure instead of a wall of same-weight letters.
+  Flat highlights also get lighter letters (the colour stays bright), so a sky reads as light texture, not a
+  solid block of `@`.
 * **Inked colour**: Outline mode with letter fill; with the picture's own colours, edges are found on each colour
   channel, so shapes get outlined where colours meet, not only where brightness changes.
 
