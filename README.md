@@ -90,6 +90,15 @@ studio is credited. A set holds one sticker type, so animated and video stickers
 *Copy link* and *Delete*. Server: `packAdd`, `packList`, `packThumbs`, `packDelete` and the `packs` table; the
 *Add to my pack* button under a sent sticker uses the same code.
 
+### Field, Halftone, Stripes, Inked colour
+Four looks studied from hand-made ASCII videos:
+* **Field** (*Glyph field*): every cell holds a random letter from the band that matches its brightness, heavy
+  letters where it's bright, and re-rolls over time (**Shimmer**). It is seeded per cell and frame, so preview and
+  export match. Stickers keep the letters still to fit Telegram's limits.
+* **Halftone** / **Stripes**: ordered dither across cells with `·•●` dots or `-=≡` lines.
+* **Inked colour**: Outline mode with letter fill; with the picture's own colours, edges are found on each colour
+  channel, so shapes get outlined where colours meet, not only where brightness changes.
+
 ### Line symbols (Grider-compatible)
 Mode **Lines** draws each cell as a stroked vector symbol (a few line points in a −1…1 box, with a
 `weight` = how much ink it reads as). Built-in sets: Lines, Line letters, Shapes, Arrows. Import your own

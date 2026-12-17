@@ -5,12 +5,13 @@
 // edges   Acerola-style Sobel outline: | / _ \ over a brightness fill, adaptive threshold
 // braille 2x4 dots per cell, ordered dithering (stable in motion)
 // blocks  2x2 quadrant blocks
-import { hexRgb } from './settings.js';
+import { hexRgb, FIELD_CHARS } from './settings.js';
 import { librarySymbols, weighted, drawSymbol, FLOW_BINS } from './symbols.js';
 
 export const FONT = 'AsciiMono';
 export const EDGE_CHARS = '|/_\\';
 const QUADRANTS = ' ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█';
+export const DOT_CHARS = ' ·•●', STRIPE_CHARS = ' -=≡';
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
 
 let fontsReady = null;
@@ -200,6 +201,9 @@ export class Renderer {
         : symbolSet(librarySymbols(s), cell, s.sym_stroke ?? 0.1, s.sym_size ?? 0.85);
     } else if (s.mode === 'braille') this.gs = brailleSet(this.fontSize, s.bold);
     else if (s.mode === 'blocks') this.gs = blockSet(this.fontSize, s.bold);
+    else if (s.mode === 'field') this.gs = glyphSet(FIELD_CHARS, this.fontSize, s.bold);
+    else if (s.mode === 'dots') this.gs = glyphSet(DOT_CHARS, this.fontSize, true);
+    else if (s.mode === 'stripes') this.gs = glyphSet(STRIPE_CHARS, this.fontSize, true);
     else this.gs = glyphSet(s.charset || ' #', this.fontSize, s.bold);
     if (s.mode === 'edges') this.egs = glyphSet(EDGE_CHARS, this.fontSize, s.bold);
     this.cw = this.gs.cw; this.ch = this.gs.ch;
@@ -301,8 +305,18 @@ export class Renderer {
     const C = this.cols, R = this.rows, W = C * 4, H = R * 8;
     const sm = sample(src, W, H);
     const hasA = sm.a.some(v => v < 0.99);
+    const chans = this.s.color_mode === 'original'
+      ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(w => i => this.tone(sm.r[i] * w[0] + sm.g[i] * w[1] + sm.b[i] * w[2]))
+      : [i => this.tone(luma(sm.r[i], sm.g[i], sm.b[i]))];
+    const mag = new Float32Array(W * H), bin = new Uint8Array(W * H);
+    for (const ch of chans) this.edgeChannel(ch, sm, hasA, W, H, mag, bin);
+    return { mag, bin, W, H };
+  }
+
+  /** Blur + Sobel one channel; keep the strongest edge per pixel across channels. */
+  edgeChannel(chan, sm, hasA, W, H, mag, bin) {
     let L = new Float32Array(W * H);
-    for (let i = 0; i < L.length; i++) L[i] = this.tone(luma(sm.r[i], sm.g[i], sm.b[i])) * (hasA ? (sm.a[i] > 0.4 ? 1 : 0) : 1);
+    for (let i = 0; i < L.length; i++) L[i] = chan(i) * (hasA ? (sm.a[i] > 0.4 ? 1 : 0) : 1);
     // separable gaussian, sigma 1
     const k = [0.0545, 0.2442, 0.4026, 0.2442, 0.0545], T = new Float32Array(W * H);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -311,16 +325,16 @@ export class Renderer {
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       let s = 0; for (let j = -2; j <= 2; j++) s += k[j + 2] * T[Math.min(H - 1, Math.max(0, y + j)) * W + x]; L[y * W + x] = s;
     }
-    const mag = new Float32Array(W * H), bin = new Uint8Array(W * H);
     const at = (x, y) => L[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))];
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) / 8;
       const gy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) / 8;
-      mag[y * W + x] = Math.hypot(gx, gy);
+      const m = Math.hypot(gx, gy), o = y * W + x;
+      if (m <= mag[o]) continue;
+      mag[o] = m;
       let ang = Math.atan2(gy, gx); if (ang < 0) ang += Math.PI;
-      bin[y * W + x] = Math.round(ang / (Math.PI / 4)) % 4;
+      bin[o] = Math.round(ang / (Math.PI / 4)) % 4;
     }
-    return { mag, bin, W, H };
   }
 
   /** Render one frame. src = any CanvasImageSource. Returns the output canvas. */
@@ -392,6 +406,25 @@ export class Renderer {
           const pg = this.hasPrev ? this.pIdx[i] : -1;
           if (pg > 0 && pg !== best && Math.abs(v - W[pg]) - Math.abs(v - W[best]) < keep) best = pg;
           idx[i] = best;
+        }
+      } else if (s.mode === 'field') {
+        // every cell holds a random letter from the band that matches its brightness; it re-rolls over time
+        const N = gs.n, band = Math.max(3, N * 0.14), rate = s.shimmer * s.shimmer;   // t is the frame number
+        for (let i = 0; i < n; i++) {
+          const phase = hash(i, 0x51), sp = rate * (0.5 + phase), epoch = rate > 0 ? Math.floor(t * sp + phase * 7) : 0;
+          const v = Math.pow(cl[i], 0.9) * (N - 1) + (hash(i, epoch) - 0.5) * band;
+          let g = Math.min(N - 1, Math.max(cl[i] > 0.04 ? 1 : 0, Math.round(v)));
+          // no re-roll due this frame: keep the letter unless the brightness clearly moved
+          const pg = this.hasPrev ? this.pIdx[i] : -1;
+          if (pg >= 0 && (rate === 0 || Math.floor((t - 1) * sp + phase * 7) === epoch) && Math.abs(g - pg) < band * (0.4 + 0.8 * this.stable)) g = pg;
+          idx[i] = g;
+        }
+      } else if (s.mode === 'dots' || s.mode === 'stripes') {
+        // ordered dither across cells: each cell is empty, small, medium or full
+        const L = gs.n - 1;
+        for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
+          const i = r * C + c, th = BAYER[(r & 3) * 4 + (c & 3)];
+          idx[i] = Math.min(L, Math.max(0, Math.floor(Math.pow(cl[i], 0.75) * L + th)));
         }
       } else {
         const N = gs.n;
@@ -524,6 +557,13 @@ export class Renderer {
     }
     return out;
   }
+}
+
+/** Stable pseudo-random 0..1 for (cell, step): same input, same letter, so preview and export match. */
+function hash(i, k) {
+  let h = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(k + 0x632be5ab, 0xc2b2ae35);
+  h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; h = Math.imul(h, 0x297a2d39); h ^= h >>> 15;
+  return (h >>> 0) / 4294967296;
 }
 
 function hsv(h, s, v) {

@@ -16,7 +16,9 @@ export const CHARSETS = {
   box:      ['Box', ' ─│┐└┴┬├┤┼╗╝║╣═╬▒▓'],
 };
 
-export const MODES = ['shape', 'ramp', 'edges', 'braille', 'blocks', 'symbols'];
+export const MODES = ['shape', 'ramp', 'edges', 'field', 'dots', 'stripes', 'braille', 'blocks', 'symbols'];
+/** Glyph field: random letters, heavier ones where it's bright. */
+export const FIELD_CHARS = ' .,:;\'"`-~^!ilIjrtfxvczsunoeaJLCYUQOXZ0123456789kbdpqhwmgyKHRBDPAEFGSTVNWM#%&@$';
 export const COLOR_MODES = ['solid', 'shaded', 'original', 'gradient', 'rainbow'];
 
 export const PALETTE = [
@@ -36,7 +38,7 @@ export const DEFAULTS = {
   dither: true, bold: false, out_width: 960, stable: 0.35,
   sym_set: 'lines', sym_stroke: 0.1, sym_size: 0.85, custom_symbols: null,
   life: 'off', life_amount: 0.35, life_secs: 3,
-  frame: 'fill', focus: 0.5,
+  frame: 'fill', focus: 0.5, shimmer: 0.5,
 };
 
 const P = (label, s) => [label, s];
@@ -56,13 +58,18 @@ export const PRESETS = {
   inked:   P('Line letters', { mode: 'symbols', sym_set: 'letters', color_mode: 'solid', fg: '#e8e8e8', bg: '#17212b', glow: 0.2 }),
   engrave: P('Engraving', { mode: 'symbols', sym_set: 'flow', sym_stroke: 0.15, sym_size: 0.96, color_mode: 'solid', fg: '#16110a', bg: '#f1e8d2', invert: true, glow: 0, stable: 0.5 }),
   flowc:   P('Flow colour', { mode: 'symbols', sym_set: 'flow', sym_stroke: 0.15, sym_size: 0.96, color_mode: 'original', bg: '#000000', glow: 0.35, stable: 0.5 }),
+  inkcol:  P('Inked colour', { mode: 'edges', charset: ':=+oahkxs0O#&@', color_mode: 'original', bg: '#04070b', glow: 0.45, edge_sensitivity: 0.1, stable: 0.6, bold: true, remove_bg: false, min_cols: 120 }),
+  field:   P('Glyph field', { mode: 'field', color_mode: 'original', bg: '#000000', glow: 0.9, bold: true, shimmer: 0.55, contrast: 1.15, min_cols: 110 }),
+  halftone:P('Halftone', { mode: 'dots', color_mode: 'original', bg: '#07060b', glow: 0.25, contrast: 1.2, min_cols: 110 }),
+  stripes: P('Stripes', { mode: 'stripes', color_mode: 'shaded', fg: '#b9dcff', bg: '#0a0b14', glow: 0.2, contrast: 1.2, min_cols: 100 }),
   rain:    P('Digital rain', { mode: 'ramp', charset: CHARSETS.greek[1], color_mode: 'shaded', fg: '#00ff41', bg: '#000000', glow: 0.9 }),
 };
 
 /** Apply a preset over current settings, keeping detail / speed / length. */
 export function applyPreset(key, cur) {
   const base = { invert: false, scanlines: false, contrast: 1, brightness: 0 };
-  return { ...DEFAULTS, ...cur, ...base, ...PRESETS[key][1], cols: cur.cols, fps: cur.fps, max_seconds: cur.max_seconds };
+  const { min_cols, ...ps } = PRESETS[key][1];
+  return { ...DEFAULTS, ...cur, ...base, ...ps, cols: Math.max(cur.cols, min_cols || 0), fps: cur.fps, max_seconds: cur.max_seconds };
 }
 
 /** The parts of a look worth keeping: everything about the style, nothing about size or timing. */
@@ -73,7 +80,7 @@ export function applyLook(look, cur) { return { ...cur, ...lookOf(clean({ ...DEF
 /** "Surprise me": a random but good-looking combination (dark ink on light paper, contrasting neon on dark, true colour...). */
 export function randomLook(cur) {
   const pick = a => a[Math.floor(Math.random() * a.length)];
-  const mode = pick(['shape', 'ramp', 'ramp', 'edges', 'braille', 'blocks', 'symbols', 'symbols']);
+  const mode = pick(['shape', 'ramp', 'ramp', 'edges', 'field', 'dots', 'stripes', 'braille', 'blocks', 'symbols', 'symbols']);
   const set = pick(Object.keys(SYMBOL_SETS));
   const charset = pick(Object.values(CHARSETS))[1];
   const light = Math.random() < 0.22;
@@ -108,6 +115,7 @@ export function clean(s) {
   if (!['off', 'sway', 'ripple', 'breathe', 'drift'].includes(o.life)) o.life = 'off';
   o.frame = o.frame === 'fit' ? 'fit' : 'fill';
   o.focus = c(o.focus, 0, 1, 0.5);
+  o.shimmer = c(o.shimmer, 0, 1, 0.5);
   o.life_amount = c(o.life_amount, 0.1, 1, 0.35);
   o.life_secs = Math.round(c(o.life_secs, 2, 6, 3));
   o.sym_stroke = c(o.sym_stroke, 0.03, 0.3, 0.1);

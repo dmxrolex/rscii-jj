@@ -104,7 +104,7 @@ const S = {
   job: null, result: null, playing: false, scrubbing: false, avail: new Set(), frame: null, r: null, rkey: '', thumbs: {}, looks: loadLooks(),
 };
 const TABS = ['look', 'draw', 'color', 'tune'];
-const MODE_UI = { shape: ['brain', 'Smart'], ramp: ['contrast', 'Tone'], edges: ['pencil-line', 'Outline'], braille: ['circle-dot', 'Braille'], blocks: ['grid-3x3', 'Blocks'], symbols: ['spline', 'Lines'] };
+const MODE_UI = { shape: ['brain', 'Smart'], ramp: ['contrast', 'Tone'], edges: ['pencil-line', 'Outline'], field: ['sparkles', 'Field'], dots: ['scan', 'Halftone'], stripes: ['scan-line', 'Stripes'], braille: ['circle-dot', 'Braille'], blocks: ['grid-3x3', 'Blocks'], symbols: ['spline', 'Lines'] };
 const CMODE_UI = { solid: ['droplet', 'One'], shaded: ['sun', 'Shade'], original: ['image', 'Real'], gradient: ['blend', 'Duo'], rainbow: ['rainbow', 'Rainbow'] };
 const GROUP_IC = { video: 'film', tg: 'tg', image: 'image', vector: 'braces', code: 'code', audio: 'music' };
 
@@ -471,7 +471,7 @@ function renderPanel(animate = false, dir = '') {
   } else if (S.tab === 'draw') {
     const dots = s.mode === 'braille' || s.mode === 'blocks', sym = s.mode === 'symbols', txt = s.mode === 'shape' || s.mode === 'ramp';
     const known = Object.values(CHARSETS).some(c => c[1] === s.charset);
-    h = lab('Drawn with') + `<div class="modes">${Object.keys(MODE_UI).map(k => `
+    h = lab('Drawn with') + `<div class="modes" data-keep="modes">${Object.keys(MODE_UI).map(k => `
       <button class="mode press ${s.mode === k ? 'on' : ''}" data-act="mode" data-v="${k}">${ic(MODE_UI[k][0])}<b>${MODE_UI[k][1]}</b></button>`).join('')}</div>`;
     if (txt && S.own) {
       h += lab('Your letters') + `<div class="field"><input id="custom" maxlength="96" placeholder="Type any letters" value="${!known ? esc(s.charset.trim()) : ''}" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -490,6 +490,10 @@ function renderPanel(animate = false, dir = '') {
         `<div class="pair">${slider('pen-line', 'sym_stroke', 0.03, 0.3, 0.01, s.sym_stroke)}${slider('maximize', 'sym_size', 0.4, 1.2, 0.05, s.sym_size)}</div>`;
     } else if (s.mode === 'edges') {
       h += lab('Outline') + slider('pencil-line', 'edge_sensitivity', 0, 1, 0.05, s.edge_sensitivity);
+    } else if (s.mode === 'field') {
+      h += lab('Shimmer') + slider('zap', 'shimmer', 0, 1, 0.05, s.shimmer);
+    } else if (s.mode === 'dots' || s.mode === 'stripes') {
+      h += lab(MODE_UI[s.mode][1]) + `<div class="strip"><span class="hint-line">${s.mode === 'dots' ? 'Dots grow with brightness, like print' : 'Lines get heavier where it’s bright'}</span></div>`;
     } else if (dots) {
       h += lab(MODE_UI[s.mode][1]) + `<div class="strip"><button class="chip press ${s.dither ? 'on' : ''}" data-act="toggle" data-v="dither">${ic('grid-3x3')}Dither</button>
         <span class="hint-line">Draws its own dots, no letters needed</span></div>`;
@@ -554,7 +558,7 @@ function picker(key, custom) {
 const SLIDE_UI = {
   cols: v => v + ' cols', glow: v => Math.round(v * 100) + '%', contrast: v => (+v).toFixed(2), brightness: v => (v > 0 ? '+' : '') + (+v).toFixed(2),
   edge_sensitivity: v => Math.round(v * 100) + '%', fps: v => v + ' fps', max_seconds: v => v + ' s', stable: v => Math.round(v * 100) + '%', life_amount: v => Math.round(v * 100) + '%', focus: v => Math.round(v * 100) + '%', life_secs: v => v + ' s',
-  sym_stroke: v => Math.round(v * 100) + '%', sym_size: v => Math.round(v * 100) + '%',
+  sym_stroke: v => Math.round(v * 100) + '%', shimmer: v => (v > 0 ? Math.round(v * 100) + '%' : 'Still'), sym_size: v => Math.round(v * 100) + '%',
 };
 function slider(icon, key, min, max, step, val) {
   return `<div class="slider">${ic(icon)}<input type="range" min="${min}" max="${max}" step="${step}" value="${val}" data-slide="${key}" aria-label="${key}">

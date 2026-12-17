@@ -143,6 +143,9 @@ export async function exportAs(fmt, { source, settings: s, sound = true, onProgr
   const name = `${baseName}${fmt === 'sticker' ? '_sticker' : ''}.${ext}`;
   const done = (data, note, meta = {}) => ({ blob: data instanceof Blob ? data : new Blob([data], { type: mime }), name, note, meta });
   onProgress(0);
+  // A glyph field re-rolls every letter each frame: fine for video, far too busy for Telegram's sticker limits.
+  // So stickers keep the letters still.
+  if (s.mode === 'field' && (fmt === 'tgs' || fmt === 'sticker')) s = { ...s, shimmer: 0 };
   switch (fmt) {
     case 'mp4': case 'webm': case 'mov': case 'mkv': case 'm4v': return done(...await video(fmt, source, s, sound, onProgress, signal));
     case 'sticker': return done(...await sticker(source, s, onProgress, signal, time));

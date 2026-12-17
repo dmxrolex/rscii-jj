@@ -320,7 +320,9 @@ input[type=range]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bord
 .card-x i[data-i] { width: 12px; height: 12px; }
 
 /* Draw */
-.modes { display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px; }
+.modes { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 0 2px; scroll-snap-type: x proximity; }
+.modes::-webkit-scrollbar { display: none; }
+.modes .mode { flex: 0 0 calc((100% - 25px) / 5.5); scroll-snap-align: start; }
 .mode { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 8px 0 6px; border-radius: 14px; background: var(--surface); color: var(--muted); }
 .mode i[data-i] { width: 20px; height: 20px; color: var(--text); }
 .mode b { font-size: 10.5px; font-weight: 600; }
