@@ -164,7 +164,7 @@ async function showEditor() {
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
   S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
   syncStage(); syncUndo(); renderQuick(); selectTab(S.tab, true); requestPreview(); showHint();
-  S.fcP = buildFrameCache(); S.fcP.then(() => { if (!S.playing && !liveReady()) requestPreview(); });
+  S.fcP = buildFrameCache(); S.fcP.then(() => { if (!S.playing && !liveShown()) requestPreview(); });
   S.avail = await available(S.src.info);
   if (!S.avail.has(S.fmt)) S.fmt = S.avail.has('tgs') ? 'tgs' : [...S.avail][0];
   renderTarget(); renderSnd(); syncLife(); requestPreview();
@@ -249,7 +249,7 @@ async function syncLife() {
   S.at = 0; $('#scrub').value = 0; paintRange($('#scrub')); syncTC();
   S.thumbs = {}; S.frame = null; S.r = null; S.rkey = '';
   renderPanel(false); renderQuick(); requestPreview();
-  S.fcP = buildFrameCache(); S.fcP.then(() => { if (!S.playing && !liveReady()) requestPreview(); });
+  S.fcP = buildFrameCache(); S.fcP.then(() => { if (!S.playing && !liveShown()) requestPreview(); });
   S.avail = await available(S.src.info);
   if (dur() && !S.playing && !isTG()) togglePlay(true);
 }
@@ -331,7 +331,7 @@ const isTG = () => S.fmt === 'tgs' || S.fmt === 'sticker';
 const winOn = () => isTG() && dur() > 3.05;
 const playRange = () => winOn() ? [S.win, 3] : [0, clipSec() || 3];
 function togglePlay(quiet) {
-  if (liveReady()) { if (!quiet) haptic.tap(); liveToggle(); return; }
+  if (liveShown()) { if (!quiet) haptic.tap(); liveToggle(); return; }
   S.playing = !S.playing; if (!quiet) haptic.tap();
   const b = $('#play'); b.classList.toggle('on', S.playing);
   b.innerHTML = ic(S.playing ? 'pause' : 'play'); hydrate(b);
@@ -341,10 +341,10 @@ function stopPlay() { if (S.playing) togglePlay(true); }
 
 function syncStage() {
   const st = $('#stage'), box = $('#stageBox'), wrap = box.parentElement, tr = $('#scrubRow');
-  st.classList.toggle('checker', eff().bg === 'transparent' || (liveReady() && S.fmt === 'tgs'));
+  st.classList.toggle('checker', eff().bg === 'transparent' || (liveShown() && S.fmt === 'tgs'));
   if (!S.src) return;
   const cs = getComputedStyle(wrap), W = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-  const H = wrap.clientHeight - (tr.hidden ? 0 : tr.offsetHeight), ar = liveReady() && S.live.ar ? S.live.ar : S.src.info.width / S.src.info.height;
+  const H = wrap.clientHeight - (tr.hidden ? 0 : tr.offsetHeight), ar = liveShown() && S.live.ar ? S.live.ar : S.src.info.width / S.src.info.height;
   if (W <= 0 || H <= 0) return;
   const w = Math.min(W, H * ar), h = Math.round(w / ar);
   st.style.width = Math.round(w) + 'px'; st.style.height = h + 'px'; box.style.height = h + 'px';
@@ -697,18 +697,30 @@ function renderStatus() {
   let icon = FORMATS[S.fmt][4], txt = factsText(S.fmt), cls = '', spin = false;
   if (isTG()) {
     const lim = S.fmt === 'tgs' ? 64 : 256;
-    if (L.status === 'ready') { const m = L.res.meta || {}; icon = 'circle-check'; cls = 'ok'; txt = `${kb(L.res.blob.size)} of ${lim} KB${m.cols ? ` · ${m.cols}×${m.rows}` : ''}${m.fps ? ` · ${m.fps} fps` : ''}`; }
+    if (L.status === 'ready') {
+      const m = L.res.meta || {}; icon = L.shown ? 'x' : 'eye'; cls = 'ok';
+      txt = L.shown ? `Real sticker · ${kb(L.res.blob.size)} of ${lim} KB · tap to edit` : `Fits ${lim} KB${m.cols ? ` · ${m.cols}×${m.rows}` : ''} · tap to see it`;
+    }
     else if (L.status === 'error') { icon = 'triangle-alert'; cls = 'warn'; txt = 'Won’t fit · tap for tips'; }
-    else { spin = true; txt = L.status === 'building' ? `Fitting ${lim} KB${L.pct ? ' · ' + L.pct + '%' : '…'}` : 'Updating…'; }
+    else if (L.status === 'building') { spin = true; txt = `Checking ${lim} KB…`; }
+    // pending: keep the quiet format facts, nothing flickers while you edit
   }
   el.className = 'stage-status ' + cls; el.hidden = false;
   el.innerHTML = (spin ? '<span class="spinner"></span>' : ic(icon)) + `<span>${esc(txt)}</span>`; hydrate(el);
 }
-$('#status').addEventListener('click', () => { if (S.live.status === 'error') toast(S.live.err || 'Try fewer details or a shorter clip', 'triangle-alert'); });
+$('#status').addEventListener('click', () => {
+  const L = S.live;
+  if (L.status === 'error') return toast(L.err || 'Try fewer details or a shorter clip', 'triangle-alert');
+  if (L.status !== 'ready') return;
+  haptic.tap();
+  if (L.shown) { liveDrop(); L.shown = false; syncStage(); setPlayBtn(S.playing); renderStatus(); requestPreviewOnly(); }
+  else { stopPlay(); liveShow(L.res, L.key); }
+});
 
 /* the real output, built in the background after you stop editing, then played in place of the approximation */
 let liveT, liveCtl, livePlayer;
 const liveReady = () => S.live.status === 'ready';
+const liveShown = () => liveReady() && !!S.live.shown;
 const liveKey = () => [S.fmt, S.srcSeq, S.win, JSON.stringify(S.settings)].join('|');
 function liveDrop() {
   clearTimeout(liveT); liveCtl?.abort(); liveCtl = null;
@@ -716,32 +728,38 @@ function liveDrop() {
   const box = $('#live'), v = box.querySelector('video'); if (v) { v.pause(); URL.revokeObjectURL(v.src); }
   box.innerHTML = ''; $('#stage').classList.remove('live');
 }
+function requestPreviewOnly() { cancelAnimationFrame(pvTimer); pvTimer = requestAnimationFrame(doPreview); }
 function liveClear() { liveDrop(); S.live = { key: '', status: 'idle' }; if (S.src && !$('#editor').hidden) { syncStage(); renderStatus(); } }
 function liveHide() {                                     // keep the key: scrubbing must not look like an edit of the look
-  if (!liveReady() && S.live.status !== 'building') return;
-  const key = S.live.key; liveDrop(); S.live = { key: '', status: 'idle' }; void key; syncStage(); setPlayBtn(S.playing); renderStatus();
+  if (!liveShown()) return;
+  liveDrop(); S.live.shown = false; syncStage(); setPlayBtn(S.playing); renderStatus();
 }
 function liveSchedule() {
   if (!S.src || $('#editor').hidden || S.job) return;
   if (!isTG()) { if (S.live.status !== 'idle') liveClear(); else renderStatus(); return; }
   const key = liveKey();
   if (key === S.live.key) return;
-  liveDrop(); S.live = { key, status: 'pending' }; syncStage(); renderStatus();
-  liveT = setTimeout(liveBuild, 650);
+  // an edit: go back to the fast preview quietly; the real file is checked once you pause for a moment
+  const was = liveShown(); liveDrop(); S.live = { key, status: 'pending' };
+  if (was) { syncStage(); setPlayBtn(S.playing); }
+  renderStatus();
+  liveT = setTimeout(liveBuild, 1800);
 }
 async function liveBuild() {
   const L = S.live, key = L.key, fmt = S.fmt;
   if (S.job || !key) return;
   try { await S.fcP; } catch {}
   if (key !== S.live.key) return;
-  L.status = 'building'; L.pct = 0; stopPlay(); renderStatus();
+  // wait while you scrub or the sheet is open; during playback wait a little, then check anyway
+  if (S.scrubbing || !sheet.hidden || (S.playing && (L.waits = (L.waits || 0) + 1) < 3)) { liveT = setTimeout(liveBuild, 1500); return; }
+  L.status = 'building'; L.pct = 0; renderStatus();
   const ctl = liveCtl = new AbortController();
   let lastP = 0;
   try {
     const res = await exportAs(fmt, { source: S.src, settings: clean(S.settings), signal: ctl.signal, time: S.win, baseName: 'live',
-      onProgress: p => { const n = performance.now(); if (n - lastP > 250) { lastP = n; L.pct = Math.round(p * 100); renderStatus(); } } });
+      onProgress: p => { L.pct = Math.round(p * 100); } });
     if (key !== S.live.key || ctl.signal.aborted) return;
-    L.res = res; await liveShow(res, key);
+    L.res = res; L.status = 'ready'; L.shown = false; renderStatus();
   } catch (e) {
     if (e?.name === 'AbortError' || key !== S.live.key) return;
     L.status = 'error'; L.err = friendly(e).hint || friendly(e).title; renderStatus(); logError(e, 'live:' + fmt);
@@ -768,7 +786,7 @@ async function liveShow(res, key) {
     if (key !== S.live.key) { URL.revokeObjectURL(v.src); return; }
     L.ar = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : null; v.play().catch(() => {});
   }
-  L.status = 'ready'; $('#stage').classList.add('live');
+  L.status = 'ready'; L.shown = true; $('#stage').classList.add('live');
   stopPlay(); setPlayBtn(true); syncStage(); renderStatus(); haptic.soft();
 }
 function liveToggle() {

@@ -7,7 +7,7 @@
 //   audio   m4a (the clip's soundtrack)
 import {
   Output, BufferTarget, Mp4OutputFormat, MovOutputFormat, WebMOutputFormat, MkvOutputFormat,
-  CanvasSource, AudioBufferSink, AudioBufferSource, QUALITY_HIGH, QUALITY_MEDIUM,
+  CanvasSource, AudioBufferSink, AudioBufferSource, QUALITY_HIGH, QUALITY_VERY_HIGH, QUALITY_MEDIUM,
   getFirstEncodableVideoCodec, getFirstEncodableAudioCodec,
 } from 'mediabunny';
 import { zipSync } from 'fflate';
@@ -189,7 +189,9 @@ async function feedAudio(source, s, codecList, output, p) {
 }
 
 async function video(fmt, source, s, sound, onProgress, signal) {
-  const r = await makeRenderer(source, s), p = plan(source, s, { video: true });
+  // no size limit here: render big (longest side ~1920) so glyphs and glow stay crisp
+  const ar = source.info.width / source.info.height, hiW = Math.round(ar >= 1 ? 1920 : 1920 * ar);
+  const r = await makeRenderer(source, s, { out_width: Math.max(s.out_width, hiW) }), p = plan(source, s, { video: true });
   const w = even(r.width), h = even(r.height);
   const alpha = fmt === 'webm' && r.transparent;
   const codec = await getFirstEncodableVideoCodec(VCODECS[fmt], { width: w, height: h, frameRate: p.fps });
@@ -197,7 +199,7 @@ async function video(fmt, source, s, sound, onProgress, signal) {
   const frame = framer(w, h, { flatten: !alpha, bg: flatBg(s) });
   const first = frame(r.out);
   const output = new Output({ format: CONTAINER[fmt](), target: new BufferTarget() });
-  const vsrc = new CanvasSource(first, { codec, bitrate: QUALITY_HIGH, keyFrameInterval: 2, alpha: alpha ? 'keep' : 'discard', latencyMode: 'quality' });
+  const vsrc = new CanvasSource(first, { codec, bitrate: QUALITY_VERY_HIGH, keyFrameInterval: 2, alpha: alpha ? 'keep' : 'discard', latencyMode: 'quality' });
   output.addVideoTrack(vsrc, { frameRate: p.fps });
   const audio = sound && !p.still ? await feedAudio(source, s, ACODECS[fmt], output, p) : null;
   await output.start();

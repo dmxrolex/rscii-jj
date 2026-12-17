@@ -194,7 +194,7 @@ export class Renderer {
   constructor(s, srcW, srcH) {
     this.s = s;
     this.cols = Math.max(8, s.cols | 0);
-    this.fontSize = Math.max(6, Math.min(28, Math.round(s.out_width / (this.cols * 0.602))));
+    this.fontSize = Math.max(6, Math.min(s.out_width > 1200 ? 56 : 28, Math.round(s.out_width / (this.cols * 0.602))));
     if (s.mode === 'symbols') {
       const cell = Math.max(5, Math.min(40, Math.round(s.out_width / this.cols)));
       this.gs = s.sym_set === 'flow' ? flowSet(librarySymbols(s), cell, s.sym_stroke ?? 0.1, s.sym_size ?? 0.85)
@@ -344,6 +344,7 @@ export class Renderer {
     let hasA = false; for (let i = 0; i < n; i++) if (cell.a[i] < 0.99) { hasA = true; break; }
     const cl = new Float32Array(n);
     for (let i = 0; i < n; i++) cl[i] = this.tone(luma(cell.r[i], cell.g[i], cell.b[i]));
+    if (s.pop > 0) localContrast(cl, C, R, s.pop);
     const idx = this.idx, empty = this.empty;
     empty.fill(0); this.eidx.fill(-1);
 
@@ -478,8 +479,12 @@ export class Renderer {
             if (s.invert) { r = 1 - r; g = 1 - g; b = 1 - b; }
             break;
           }
-          const v = Math.max(r, g, b), k = (0.45 + 0.55 * Math.sqrt(v)) / Math.max(v, 1e-3);
-          r *= k; g *= k; b *= k;
+          // grade: richer colour (saturation up), darks stay dark-ish so the subject glows instead of a grey wall
+          const y0 = luma(r, g, b), sat = 1.45;
+          r = y0 + (r - y0) * sat; g = y0 + (g - y0) * sat; b = y0 + (b - y0) * sat;
+          r = r < 0 ? 0 : r; g = g < 0 ? 0 : g; b = b < 0 ? 0 : b;
+          const v = Math.max(r, g, b, 1e-3), lv = Math.max(l, 0.0), k = (0.28 + 0.72 * Math.pow(lv, 0.8)) / v;
+          r = Math.min(1, r * k); g = Math.min(1, g * k); b = Math.min(1, b * k);
           if (s.invert) { r = 1 - r; g = 1 - g; b = 1 - b; }
           break;
         }
@@ -557,6 +562,17 @@ export class Renderer {
     }
     return out;
   }
+}
+
+/** Local contrast: push each cell away from its neighbourhood average (unsharp mask on the cell grid),
+ *  so flat bright scenes show their structure instead of a wall of same-weight letters. */
+function localContrast(v, C, R, k) {
+  const rad = Math.max(2, Math.round(Math.max(C, R) / 14)), tmp = new Float32Array(C * R), bl = new Float32Array(C * R);
+  for (let r = 0; r < R; r++) { let a = 0; const o = r * C;
+    for (let c = -rad; c < C; c++) { if (c + rad < C) a += v[o + Math.min(C - 1, c + rad)]; else a += v[o + C - 1]; if (c - rad - 1 >= 0) a -= v[o + c - rad - 1]; else if (c >= 0) a -= v[o]; if (c >= 0) tmp[o + c] = a / (2 * rad + 1); } }
+  for (let c = 0; c < C; c++) { let a = 0;
+    for (let r = -rad; r < R; r++) { a += tmp[Math.min(R - 1, Math.max(0, r + rad)) * C + c]; if (r - rad - 1 >= 0) a -= tmp[(r - rad - 1) * C + c]; else if (r >= 0) a -= tmp[c]; if (r >= 0) bl[r * C + c] = a / (2 * rad + 1); } }
+  for (let i = 0; i < v.length; i++) { const x = v[i] + (v[i] - bl[i]) * k * 1.6; v[i] = x < 0 ? 0 : x > 1 ? 1 : x; }
 }
 
 /** Stable pseudo-random 0..1 for (cell, step): same input, same letter, so preview and export match. */

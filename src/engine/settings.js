@@ -38,7 +38,7 @@ export const DEFAULTS = {
   dither: true, bold: false, out_width: 960, stable: 0.35,
   sym_set: 'lines', sym_stroke: 0.1, sym_size: 0.85, custom_symbols: null,
   life: 'off', life_amount: 0.35, life_secs: 3,
-  frame: 'fill', focus: 0.5, shimmer: 0.5,
+  frame: 'fill', focus: 0.5, shimmer: 0.5, pop: 0.5,
 };
 
 const P = (label, s) => [label, s];
@@ -116,6 +116,7 @@ export function clean(s) {
   o.frame = o.frame === 'fit' ? 'fit' : 'fill';
   o.focus = c(o.focus, 0, 1, 0.5);
   o.shimmer = c(o.shimmer, 0, 1, 0.5);
+  o.pop = c(o.pop, 0, 1, 0.5);
   o.life_amount = c(o.life_amount, 0.1, 1, 0.35);
   o.life_secs = Math.round(c(o.life_secs, 2, 6, 3));
   o.sym_stroke = c(o.sym_stroke, 0.03, 0.3, 0.1);

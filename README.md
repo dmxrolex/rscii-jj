@@ -12,9 +12,10 @@ leave the device until you send them to the chat. Runs on **Telegram Serverless*
 The chip at the top of the editor is the **target format** (TGS, video sticker, MP4, GIF...). Pick it first and
 the editor shows what that format will really give you:
 
-* **TGS / video sticker:** after you stop editing (about half a second) the real file is built in the background
-  and played in place of the preview, in the sticker's own square, transparent frame. A status pill shows
-  `40 of 64 KB · 56x16 · 20 fps`, or tells you it won't fit. Tapping **Export** then reuses that exact file.
+* **TGS / video sticker:** the preview stays the normal, live ASCII preview. About two seconds after you stop
+  editing, the real file is checked quietly in the background (never while you scrub, never interrupting
+  playback). The pill then says `Fits 64 KB · 56x16 · tap to see it`; tap it to play the real sticker in its
+  square, transparent frame, tap again to go back to editing. Tapping **Export** reuses that exact file.
 * **3 s window:** for clips longer than 3 s, a highlighted window on the timeline marks what a sticker will
   contain; drag the timeline to move it, and playback loops inside it.
 * **Other formats:** the preview already applies what the export does (no transparency in MP4 means black,
@@ -22,6 +23,10 @@ the editor shows what that format will really give you:
 * Sound toggle appears on the picture for formats that carry sound.
 
 Export is one tap; the sheet only shows progress and the result.
+
+**Telegram formats are squeezed, everything else is made as good as it can be.** TGS and video stickers are
+fitted to Telegram's limits. MP4 / MOV / WebM exports have no size budget: they are rendered at about 1920 px
+wide with sharp glyphs and encoded at very high quality.
 
 ## The editor, in four questions
 The editor has four tabs, each answering one question, and a fixed-height panel so nothing needs scrolling:
@@ -96,6 +101,9 @@ Four looks studied from hand-made ASCII videos:
   letters where it's bright, and re-rolls over time (**Shimmer**). It is seeded per cell and frame, so preview and
   export match. Stickers keep the letters still to fit Telegram's limits.
 * **Halftone** / **Stripes**: ordered dither across cells with `·•●` dots or `-=≡` lines.
+* **Colour grade** (picture's own colours): colours are made richer (saturation), brightness follows the glyph's
+  tone so dark areas stay dark, and **local contrast** (`pop`) pushes each cell away from its neighbourhood, so
+  bright, flat footage (sky, sea, white water) shows its structure instead of a wall of same-weight letters.
 * **Inked colour**: Outline mode with letter fill; with the picture's own colours, edges are found on each colour
   channel, so shapes get outlined where colours meet, not only where brightness changes.
 
