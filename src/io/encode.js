@@ -296,11 +296,11 @@ async function sticker(source, s, onProgress, signal, time = 0) {
       lastSize = buf.byteLength;
     }
     frames.forEach(f => f.close());
-    if (fit) { best = { buf: fit, fps, w, h, sec: p.sec, cols: st.cols }; break; }
+    if (fit) { best = { buf: fit, fps, w, h, sec: p.sec, cols: st.cols, stable: pass.stable }; break; }
   }
   if (!best?.buf) throw new Error('Too busy for a 256 KB sticker · lower Detail or use a solid background');
   const kb = Math.round(best.buf.byteLength / 1024);
-  const meta = { w: best.w, h: best.h, fps: best.fps, sec: +best.sec.toFixed(1), kb, limitKb: 256, start: win.start, trimmed: win.trimmed };
+  const meta = { w: best.w, h: best.h, fps: best.fps, sec: +best.sec.toFixed(1), kb, limitKb: 256, start: win.start, trimmed: win.trimmed, cols: best.cols, stable: best.stable, encodes: step };
   return [best.buf, `${best.w}×${best.h} · ${best.fps} fps · ${meta.sec} s · ${kb} KB`, meta];
 }
 
@@ -472,6 +472,7 @@ async function tgs(source, s, onProgress, signal, time = 0) {
     return best.bytes * (c.cols / best.cols) ** 1.85 * (c.fps / best.fps) ** 0.75 * (1 + (best.stable - c.stable) * 0.5);
   };
   let result = null, builds = 0;
+  const trail = [];   // every build tried: what it cost against each Telegram limit
   for (const c of cands) {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
     if (seen.length && estimate(c) > LIMIT * 1.08) continue;
@@ -488,13 +489,15 @@ async function tgs(source, s, onProgress, signal, time = 0) {
     }
     seen.push({ ...c, bytes: packed.load * LIMIT });       // effective size: whichever limit is tighter
     onProgress(Math.min(0.95, builds / 6));
-    if (packed.load <= 1) { result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1) }; break; }
-    if (!result || packed.load < result.load) result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), over: true, load: packed.load };
+    const why = { kb: +(bytes.length / LIMIT).toFixed(2), items: packed.c.items, gr: packed.c.gr, sh: packed.c.sh, obj: packed.c.obj };
+    trail.push({ cols: c.cols, fps: c.fps, stable: c.stable, load: +packed.load.toFixed(2), ...why });
+    if (packed.load <= 1) { result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), load: packed.load, why: trail }; break; }
+    if (!result || packed.load < result.load) result = { bytes, anim, c, rows: r.rows, sec: +(p.n / p.fps).toFixed(1), over: true, load: packed.load, why: trail };
     await tick();
   }
   const { bytes, c } = result, kb = Math.round(bytes.length / 1024);
   if (result.over) throw new Error(`Too busy for a 64 KB sticker (${kb} KB) · try Outline mode or fewer characters`);
-  const meta = { cols: c.cols, rows: result.rows, fps: c.fps, sec: result.sec, kb, limitKb: 64, start: win.start, trimmed: win.trimmed, lottie: result.anim };
+  const meta = { cols: c.cols, rows: result.rows, fps: c.fps, sec: result.sec, kb, limitKb: 64, start: win.start, trimmed: win.trimmed, lottie: result.anim, stable: c.stable, builds, load: result.load ?? null, why: result.why };
   return [bytes, `${c.cols}×${result.rows} · ${c.fps} fps · ${result.sec} s · ${kb} KB`, meta];
 }
 

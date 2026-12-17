@@ -168,11 +168,29 @@ Bot settings in @BotFather: *Bot Settings → Configure Mini App* → enable it 
 (this also enables the "Open" button in the profile). Set *Launch mode* to **Fullscreen** if you want it
 everywhere.
 
+## Liquid glass, sounds
+The interface follows Apple's iOS 26 *Liquid Glass* idea: controls that float over the picture are clear
+glass, not grey boxes.
+* **Material** (every browser): a light blur with strong saturation, a dark tint over the picture so white labels
+  stay readable, and a bright specular rim plus a soft lift shadow. The rim is made of inset shadows, not gradients.
+  The toolbar, tab bar, menu, sheets and toasts use the same rim, so the chrome reads as one family.
+* **Lensing** (Chromium: Telegram on Android and desktop): `src/ui/glass.js` builds a displacement map for each
+  control's rounded shape and uses it in `backdrop-filter: url(#…)`. The ASCII behind a button bends at its edge
+  like a real lens. WebKit (iPhone, Mac) doesn't support url() filters there yet, so it keeps the plain material.
+* **Motion**: glass buttons grow and brighten under the finger instead of sinking. The tab highlight stretches
+  like gel while it slides.
+* **Sounds** (`src/ui/sound.js`): quiet glassy ticks, a soft pop when a menu opens, a two-note chime when an
+  export is ready and a low thud on errors. They are synthesised with Web Audio (no files, no licences) and
+  played together with the matching haptic. Turn them off with the speaker button on the start screen. On
+  iPhone they also follow the silent switch.
+* **Accessibility**: with *Reduce transparency* or forced colours the surfaces turn solid. With *Reduce motion*
+  nothing stretches.
+
 ## Layout
 ```
 src/engine/   render.js (glyph atlas, shape vectors, edges, braille, colour, glow) · settings.js
 src/io/       decode.js (mediabunny, ImageDecoder, gifuct, lottie-web) · encode.js (all exports) · vector.js (Lottie/TGS)
-src/main.js   UI · src/tg.js Telegram glue · src/ui/ CSS + Lucide icons
+src/main.js   UI · src/tg.js Telegram glue · src/ui/ CSS, Lucide icons, glass.js (lensing), sound.js (UI sounds)
 tgcloud/      schema.js · handlers/ (message, callback_query) · endpoints/ (me, saveSettings, putChunk, deliver, getSource, askFile, logError)
 ```
 Fonts: DejaVu Sans Mono (`public/fonts/DejaVu-LICENSE.txt`). Icons: Lucide (ISC). Libraries:

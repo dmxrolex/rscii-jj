@@ -373,17 +373,30 @@ export class Renderer {
       if (s.mode === 'shape') {
         const sub = sample(src, C * 2, R * 3), W = C * 2, G = gs.shapes, N = gs.n, v = new Float32Array(6);
         for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
-          let m = 0;
+          let m = 0, lo = 1, sum = 0;
           for (let k = 0; k < 6; k++) {
             const i = (r * 3 + (k >> 1)) * W + c * 2 + (k & 1);
             v[k] = this.tone(luma(sub.r[i], sub.g[i], sub.b[i])) * (sub.a[i] > 0.4 ? 1 : 0);
-            if (v[k] > m) m = v[k];
+            if (v[k] > m) m = v[k]; if (v[k] < lo) lo = v[k]; sum += v[k];
           }
+          // a plain cell (sky, wall, white water) has no shape to match: follow the cell's graded tone
+          // (local contrast + lighter flat highlights) and vary the letter per cell, so a plain area reads
+          // as an even texture instead of one letter repeated
+          const ci = r * C + c, plain = m - lo < 0.09 && m > 0.05;
+          if (plain && s.pop > 0) { const f = cl[ci] / Math.max(1e-3, sum / 6); for (let k = 0; k < 6; k++) v[k] = Math.min(1, v[k] * f); m = Math.min(1, m * f); }
           if (m > 1e-4) for (let k = 0; k < 6; k++) v[k] = Math.pow(v[k] / m, 1.6) * m;
           let best = 0, bd = Infinity;
           for (let g = 0; g < N; g++) {
             let d = 0; for (let k = 0; k < 6; k++) { const e = v[k] - G[g * 6 + k]; d += e * e; }
             if (d < bd) { bd = d; best = g; }
+          }
+          if (plain) {
+            const lim = bd + 0.012 + bd * 0.35, near = [];
+            for (let g = 0; g < N && near.length < 8; g++) {
+              let d = 0; for (let k = 0; k < 6; k++) { const e = v[k] - G[g * 6 + k]; d += e * e; }
+              if (d <= lim) near.push(g);
+            }
+            if (near.length > 1) { best = near[(hash(ci, 7) * near.length) | 0]; bd = lim; }
           }
           const pg = this.hasPrev ? this.pIdx[r * C + c] : -1;
           if (pg >= 0 && pg !== best) {

@@ -8,6 +8,8 @@ import { lifeSource, LIFE_STYLES } from './io/life.js';
 import { cropSource, isSquare } from './io/crop.js';
 import { FORMATS, ALPHA, SOUND, available, exportAs, stickerWindow } from './io/encode.js';
 import * as T from './tg.js';
+import { lens } from './ui/glass.js';
+import { sounds } from './ui/sound.js';
 
 const { haptic, inTG, tg } = T;
 const DEBUG = new URLSearchParams(location.search).has('debug');
@@ -413,6 +415,7 @@ function selectTab(tab, instant) {
   th.style.width = b.offsetWidth + 'px';
   th.style.transform = `translateX(${b.offsetLeft}px)`;
   if (instant) requestAnimationFrame(() => (th.style.transition = ''));
+  else { th.classList.toggle('gel', false); void th.offsetWidth; th.classList.add('gel'); }   // the lens stretches as it slides
   renderPanel(!instant, dir); $('#panel').scrollTop = 0;
 }
 addEventListener('resize', () => { if (!$('#editor').hidden) { selectTab(S.tab, true); syncStage(); } });
@@ -807,7 +810,7 @@ function updateWin() {
 const menu = $('#menu'), mscrim = $('#menuScrim');
 function openMenu() {
   if (S.job) return toast('Exporting…', 'loader-circle');
-  haptic.soft(); renderMenu();
+  haptic.pop(); renderMenu();
   mscrim.hidden = false; menu.hidden = false;
   requestAnimationFrame(() => { mscrim.classList.add('show'); menu.classList.add('show'); });
   $('#target').classList.add('open');
@@ -896,7 +899,7 @@ function openFan(from) {
   $('.fan-core', fan).style.setProperty('--s', (Math.min(r.width, r.height) / 64).toFixed(2));
   $('.fan-note', fan).hidden = true; fan.classList.remove('note');
   fan.hidden = false; void fan.offsetWidth; fan.classList.add('open');
-  haptic.soft(); T.back.show(true);
+  haptic.pop(); T.back.show(true);
 }
 function closeFan() {
   if (fan.hidden) return;
@@ -1277,6 +1280,13 @@ $('#sheetBody').addEventListener('click', async e => {
   }
 });
 $('#packsBtn').onclick = () => { haptic.tap(); openPacks(); };
+
+/* ---- UI sounds on/off (start screen) */
+const renderUiSnd = () => { const b = $('#uiSnd'); b.innerHTML = ic(sounds.on ? 'volume-2' : 'volume-x'); hydrate(b); b.classList.toggle('off', !sounds.on); b.setAttribute('aria-pressed', String(sounds.on)); };
+$('#uiSnd').onclick = () => { sounds.on = !sounds.on; renderUiSnd(); haptic.tap(); toast(sounds.on ? 'Sounds on' : 'Sounds off', sounds.on ? 'volume-2' : 'volume-x'); };
+renderUiSnd();
+// real glass lensing (Chromium) for the controls that float over the picture
+lens(...['#lifeChip', '#sndChip', '#status', '#busy', '#flash', '#toast'].map(q => $(q)).filter(Boolean), ...$$('.stage-btn'));
 
 /* ---- line-symbol libraries: import (Grider library.json / SVG), export */
 $('#libfile').onchange = async e => {

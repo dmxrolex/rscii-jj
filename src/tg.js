@@ -1,4 +1,5 @@
 // Telegram Mini App glue: fullscreen, safe areas, theme, haptics, back button, auth, endpoints.
+import { sound } from './ui/sound.js';
 export const tg = window.Telegram?.WebApp;
 export const inTG = !!(tg && tg.initData);
 const root = document.documentElement;
@@ -32,11 +33,13 @@ export function themeColors(bg) {
 export const isLight = () => (inTG ? tg.colorScheme === 'light' : matchMedia('(prefers-color-scheme: light)').matches);
 export const onTheme = fn => { tg?.onEvent?.('themeChanged', fn); matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', fn); };
 
+// every haptic also plays its matching (quiet, optional) UI sound
 export const haptic = {
-  tap() { inTG ? tg.HapticFeedback.selectionChanged() : navigator.vibrate?.(5); },
-  soft() { inTG ? tg.HapticFeedback.impactOccurred('soft') : navigator.vibrate?.(8); },
-  ok() { inTG ? tg.HapticFeedback.notificationOccurred('success') : navigator.vibrate?.([10, 40, 10]); },
-  err() { inTG ? tg.HapticFeedback.notificationOccurred('error') : navigator.vibrate?.(30); },
+  tap() { sound.tick(); inTG ? tg.HapticFeedback.selectionChanged() : navigator.vibrate?.(5); },
+  soft() { sound.soft(); inTG ? tg.HapticFeedback.impactOccurred('soft') : navigator.vibrate?.(8); },
+  pop() { sound.pop(); inTG ? tg.HapticFeedback.impactOccurred('light') : navigator.vibrate?.(8); },
+  ok() { sound.ok(); inTG ? tg.HapticFeedback.notificationOccurred('success') : navigator.vibrate?.([10, 40, 10]); },
+  err() { sound.err(); inTG ? tg.HapticFeedback.notificationOccurred('error') : navigator.vibrate?.(30); },
 };
 
 export const back = {
